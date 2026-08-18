@@ -1,0 +1,4 @@
+IMPORT tests/link_demo/liba
+IMPORT tests/link_demo/libc
+YIELD libc_six(3)
+YIELD liba_quad(5)

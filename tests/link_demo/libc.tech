@@ -1,0 +1,4 @@
+IMPORT tests/link_demo/libb
+FUNC libc_six(x : int<64>) : int<64> {
+    RETURN libb_double(x) + liba_quad(x)
+}

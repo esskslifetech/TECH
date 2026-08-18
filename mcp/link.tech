@@ -1,0 +1,167 @@
+# mcp/link.tech — C4 plan: minimal static source linker, pure .tech.
+#
+# Usage: link <main.tech> <output.tech>
+#
+# Resolves IMPORT edges recursively (the compiler itself splices only one
+# level), dedupes modules (link once), detects cycles, and emits a single
+# statically-linked .tech with zero IMPORT statements — so the pipeline
+# output has no external dependencies at the language level, the exact
+# role of a static linker. FS image / metadata sections are runtime-owned.
+#
+# IMPORT path resolution mirrors the compiler: token after IMPORT is tried
+# verbatim, then with ".tech" appended; paths are relative to the CWD.
+#
+# YIELDS: modules linked, output bytes.
+
+DECL lk_done : buf<> = strbuf("")           # visited module keys (packed)
+DECL lk_stack : buf<> = strbuf("")          # active DFS stack (packed)
+DECL lk_out : buf<> = strbuf("")
+DECL lk_mods : int<64> = 0
+DECL lk_err : int<64> = 0
+
+# substring membership on byte-0-separated records
+FUNC lk_contains(tab : buf<>, key : buf<>) : int<64> {
+    DECL n : int<64> = len(key)
+    IF n == 0 {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i + n <= len(tab) {
+        DECL j : int<64> = 0
+        DECL ok : int<64> = 1
+        WHILE j < n && ok == 1 {
+            IF tab[i + j] != key[j] {
+                ok = 0
+            }
+            j = j + 1
+        }
+        IF ok == 1 {
+            IF (i == 0 || tab[i - 1] == 0) && (i + n >= len(tab) || tab[i + n] == 0) {
+                RETURN 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+
+FUNC lk_add(tab_name : int<64>, key : buf<>) {
+    # tab_name: 0 = done, 1 = stack
+    IF tab_name == 0 {
+        DECL j : int<64> = 0
+        WHILE j < len(key) {
+            lk_done[len(lk_done)] = key[j]
+            j = j + 1
+        }
+        lk_done[len(lk_done)] = 0
+    }
+    ELSE {
+        DECL j2 : int<64> = 0
+        WHILE j2 < len(key) {
+            lk_stack[len(lk_stack)] = key[j2]
+            j2 = j2 + 1
+        }
+        lk_stack[len(lk_stack)] = 0
+    }
+}
+
+FUNC lk_stack_pop() {
+    DECL i : int<64> = len(lk_stack) - 1
+    IF i < 0 {
+        RETURN 0
+    }
+    i = i - 1
+    WHILE i >= 0 && lk_stack[i] != 0 {
+        i = i - 1
+    }
+    lk_stack = slice(lk_stack, 0, i + 1)
+    RETURN 0
+}
+
+DECL lk_src : buf<> = null
+
+FUNC lk_process(path : buf<>) {
+    # resolve to the real path first (dedupe/cycle keys are canonical)
+    DECL src : buf<> = load(path)
+    DECL real : buf<> = path
+    IF src == null {
+        DECL p2 : buf<> = strbuf("")
+        DECL j : int<64> = 0
+        WHILE j < len(path) {
+            p2[j] = path[j]
+            j = j + 1
+        }
+        DECL sfx : buf<> = strbuf(".tech")
+        j = 0
+        WHILE j < 5 {
+            p2[len(p2)] = sfx[j]
+            j = j + 1
+        }
+        src = load(p2)
+        IF src == null {
+            lk_err = 1
+            YIELD "link: missing module:"
+            YIELD mkstr(path)
+            RETURN 0
+        }
+        real = p2
+    }
+    IF lk_contains(lk_done, real) == 1 {
+        RETURN 0
+    }
+    IF lk_contains(lk_stack, real) == 1 {
+        lk_err = 1
+        YIELD "link: cycle at module:"
+        YIELD mkstr(real)
+        RETURN 0
+    }
+    lk_add(1, real)                         # push stack
+    lk_mods = lk_mods + 1
+    DECL i : int<64> = 0
+    DECL n : int<64> = len(src)
+    WHILE i < n {
+        DECL ls : int<64> = i
+        WHILE i < n && src[i] != 10 {
+            i = i + 1
+        }
+        DECL le : int<64> = i
+        # IMPORT detection: line starts with "IMPORT "
+        DECL is_imp : int<64> = 0
+        IF le - ls >= 7 && src[ls] == 73 && src[ls + 1] == 77 && src[ls + 2] == 80 && src[ls + 3] == 79 && src[ls + 4] == 82 && src[ls + 5] == 84 && src[ls + 6] == 32 {
+            is_imp = 1
+        }
+        IF is_imp == 1 {
+            DECL key : buf<> = strbuf("")
+            DECL k : int<64> = ls + 7
+            WHILE k < le && src[k] != 32 && src[k] != 9 {
+                key[len(key)] = src[k]
+                k = k + 1
+            }
+            lk_process(key)
+        }
+        ELSE {
+            DECL k2 : int<64> = ls
+            WHILE k2 < le {
+                lk_out[len(lk_out)] = src[k2]
+                k2 = k2 + 1
+            }
+            lk_out[len(lk_out)] = 10
+        }
+        i = i + 1
+    }
+    lk_stack_pop()
+    lk_add(0, real)
+    RETURN 0
+}
+
+DECL lk_main : str<utf8> = arg(0)
+DECL lk_outp : str<utf8> = arg(1)
+DECL lk_mainb : buf<> = strbuf(lk_main)
+lk_process(lk_mainb)
+save(lk_outp, lk_out)
+YIELD "link: modules:"
+YIELD lk_mods
+YIELD "link: output-bytes:"
+YIELD len(lk_out)
+YIELD "link: errors:"
+YIELD lk_err

@@ -1,0 +1,3 @@
+FUNC libb_double(x : int<64>) : int<64> {
+    RETURN x * 2
+}
