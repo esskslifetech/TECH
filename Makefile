@@ -1,5 +1,9 @@
 # TECH project Makefile — everything in .tech, on the C machine.
 #
+# Author: K-S (Kanishk-Soni)
+# Company: ESS-KS Life Tech
+# Repository: https://github.com/esskslifetech/TECH
+#
 #   stage0/compiler.c   the C seed: compiles the .tech compiler
 #   stage0/vm.c         the C machine: interprets .tbc (the "CPU")
 #   stage1/compiler.tech  the compiler, written in TECH

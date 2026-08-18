@@ -1,5 +1,9 @@
 # TECH — a language that compresses intent
 
+**Author:** K-S (Kanishk-Soni)  
+**Company:** ESS-KS Life Tech  
+**Repository:** https://github.com/esskslifetech/TECH
+
 > **TECH** is a language that doesn't rely on any other language. It has its
 > own syntax, its own bytecode ISA, its own VM, and its own binary format.
 > Its core idea: *every line is a compressed declaration of intent* — the
