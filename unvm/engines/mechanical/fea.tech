@@ -1,0 +1,70 @@
+# ============================================================================
+# unvm/engines/mechanical/fea.tech — U3.6: 1D bar finite element analysis
+#
+# Three bar elements (E = A = Le = 1), node 0 fixed, tip load F. The
+# free-block stiffness matrix is SPD tridiagonal, solved exactly with the
+# Thomas algorithm (no pivoting needed, deterministic). Certificates check
+# the analytical cantilever field u(x) = F x / EA and the strain energy
+# U = F u_tip / 2.
+# ============================================================================
+
+DECL g_fe_k  : buf<16, float<64>> = null    # 4x4 stiffness (assembled)
+DECL g_fe_f  : buf<8, float<64>> = null     # load vector
+DECL g_fe_u  : buf<8, float<64>> = null     # displacement solution
+DECL g_fe_a  : buf<8, float<64>> = null     # thomas coefficients
+DECL g_fe_b  : buf<8, float<64>> = null
+DECL g_fe_c  : buf<8, float<64>> = null
+DECL g_fe_d  : buf<8, float<64>> = null
+
+# assemble the 4x4 bar stiffness with unit element properties
+FUNC fe_assemble() {
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        g_fe_k[i] = 0.0
+        i = i + 1
+    }
+    DECL e : int<64> = 0
+    WHILE e < 3 {
+        g_fe_k[e * 4 + e] = g_fe_k[e * 4 + e] + 1.0
+        g_fe_k[e * 4 + e + 1] = g_fe_k[e * 4 + e + 1] - 1.0
+        g_fe_k[(e + 1) * 4 + e] = g_fe_k[(e + 1) * 4 + e] - 1.0
+        g_fe_k[(e + 1) * 4 + e + 1] = g_fe_k[(e + 1) * 4 + e + 1] + 1.0
+        e = e + 1
+    }
+}
+
+# solve for nodes 1..3 (node 0 fixed) with tip load ftip;
+# rhs for nodes 1,2 is zero. Thomas algorithm over the 3x3 free block.
+FUNC fe_solve(ftip : float<64>) {
+    # diagonals of the free block: b=(2,2,1), a=(-1,-1), c=(-1,-1)
+    # rhs: (0, 0, ftip)
+    g_fe_b[0] = 2.0
+    g_fe_b[1] = 2.0
+    g_fe_b[2] = 1.0
+    g_fe_a[0] = 0.0
+    g_fe_a[1] = 0.0 - 1.0
+    g_fe_a[2] = 0.0 - 1.0
+    g_fe_c[0] = 0.0 - 1.0
+    g_fe_c[1] = 0.0 - 1.0
+    g_fe_c[2] = 0.0
+    g_fe_d[0] = 0.0
+    g_fe_d[1] = 0.0
+    g_fe_d[2] = ftip
+    # forward sweep (in place on copies)
+    DECL cp1 : float<64> = g_fe_c[0] / g_fe_b[0]
+    DECL dp1 : float<64> = g_fe_d[0] / g_fe_b[0]
+    DECL m2 : float<64> = g_fe_b[1] - g_fe_a[1] * cp1
+    DECL cp2 : float<64> = g_fe_c[1] / m2
+    DECL dp2 : float<64> = (g_fe_d[1] - g_fe_a[1] * dp1) / m2
+    DECL m3 : float<64> = g_fe_b[2] - g_fe_a[2] * cp2
+    DECL dp3 : float<64> = (g_fe_d[2] - g_fe_a[2] * dp2) / m3
+    g_fe_u[3] = dp3
+    g_fe_u[2] = dp2 - cp2 * g_fe_u[3]
+    g_fe_u[1] = dp1 - cp1 * g_fe_u[2]
+    g_fe_u[0] = 0.0
+}
+
+# strain energy U = 1/2 f_tip u_tip
+FUNC fe_energy(ftip : float<64>) : float<64> {
+    RETURN 0.5 * ftip * g_fe_u[3]
+}

@@ -1,0 +1,59 @@
+# ============================================================================
+# unvm/engines/bio/sequence.tech — U3.5: Smith-Waterman local alignment
+#
+# Classic dynamic programming over a compact matrix. Scores: match +2,
+# mismatch -1, gap -2. The suite aligns AGT -> ACGT and verifies the exact
+# optimal local score, plus a self-vs-self sanity (score = 2 * length).
+# Sequences are stored as integer alphabet (A=1 C=2 G=3 T=4).
+# ============================================================================
+
+DECL g_sw_h  : buf<64, int<64>> = null      # DP matrix (8x8)
+DECL g_sw_n1 : int<64> = 0
+DECL g_sw_n2 : int<64> = 0
+DECL g_sw_s1 : buf<8, int<64>> = null
+DECL g_sw_s2 : buf<8, int<64>> = null
+
+FUNC sw_set1(i : int<64>, v : int<64>) {
+    g_sw_s1[i] = v
+}
+
+FUNC sw_set2(i : int<64>, v : int<64>) {
+    g_sw_s2[i] = v
+}
+
+FUNC sw_max(a : int<64>, b : int<64>) : int<64> {
+    IF a > b { RETURN a }
+    RETURN b
+}
+
+# fill the DP matrix, return the maximum cell value
+FUNC sw_run(n1 : int<64>, n2 : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i <= n1 {
+        g_sw_h[i * 8] = 0
+        i = i + 1
+    }
+    DECL j : int<64> = 0
+    WHILE j <= n2 {
+        g_sw_h[j] = 0
+        j = j + 1
+    }
+    DECL best : int<64> = 0
+    i = 1
+    WHILE i <= n1 {
+        j = 1
+        WHILE j <= n2 {
+            DECL s : int<64> = 0 - 1
+            IF g_sw_s1[i - 1] == g_sw_s2[j - 1] { s = 2 }
+            DECL d : int<64> = g_sw_h[(i - 1) * 8 + (j - 1)] + s
+            DECL u : int<64> = g_sw_h[(i - 1) * 8 + j] - 2
+            DECL l : int<64> = g_sw_h[i * 8 + (j - 1)] - 2
+            DECL v : int<64> = sw_max(0, sw_max(d, sw_max(u, l)))
+            g_sw_h[i * 8 + j] = v
+            IF v > best { best = v }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN best
+}

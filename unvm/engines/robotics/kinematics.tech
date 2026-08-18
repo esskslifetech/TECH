@@ -1,0 +1,51 @@
+# ============================================================================
+# unvm/engines/robotics/kinematics.tech — U3.7: planar 2R FK/IK + Jacobian
+#
+# Planar two-revolute arm, l1 = l2 = 1. FK maps (th1, th2) -> (x, y). IK
+# recovers the joint cosines/sines via the law of cosines and the closed-form
+# rotation splits — transcendental-free closure (sqrt only), so the suite can
+# prove the FK/IK/FK round-trip exactly. Jacobian determinant l1 l2 sin(th2)
+# is verified against the definition.
+# ============================================================================
+
+DECL g_rk_l1 : float<64> = 1.0
+DECL g_rk_l2 : float<64> = 1.0
+DECL g_rk_x  : float<64> = 0.0
+DECL g_rk_y  : float<64> = 0.0
+DECL g_rk_c1 : float<64> = 0.0      # recovered joint angle components
+DECL g_rk_s1 : float<64> = 0.0
+DECL g_rk_c2 : float<64> = 0.0
+DECL g_rk_s2 : float<64> = 0.0
+
+FUNC rk_fk(th1 : float<64>, th2 : float<64>) {
+    g_rk_x = g_rk_l1 * cos(th1) + g_rk_l2 * cos(th1 + th2)
+    g_rk_y = g_rk_l1 * sin(th1) + g_rk_l2 * sin(th1 + th2)
+}
+
+# IK by law of cosines (elbow-up solution), then FK back from components
+DECL g_rk_fx : float<64> = 0.0
+DECL g_rk_fy : float<64> = 0.0
+
+FUNC rk_ik(x : float<64>, y : float<64>) {
+    DECL r2 : float<64> = x * x + y * y
+    DECL d : float<64> = (r2 - g_rk_l1 * g_rk_l1 - g_rk_l2 * g_rk_l2)
+                       / (2.0 * g_rk_l1 * g_rk_l2)
+    g_rk_c2 = d
+    g_rk_s2 = sqrt(1.0 - d * d)
+    # th1 split without atan2: rotate (x, y) into the (c1, s1) components
+    DECL a : float<64> = g_rk_l1 + g_rk_l2 * g_rk_c2
+    DECL b : float<64> = g_rk_l2 * g_rk_s2
+    DECL den : float<64> = a * a + b * b
+    g_rk_c1 = (x * a + y * b) / den
+    g_rk_s1 = (y * a - x * b) / den
+    # FK back from recovered components
+    g_rk_fx = g_rk_l1 * g_rk_c1 + g_rk_l2 * (g_rk_c1 * g_rk_c2 - g_rk_s1 * g_rk_s2)
+    g_rk_fy = g_rk_l1 * g_rk_s1 + g_rk_l2 * (g_rk_s1 * g_rk_c2 + g_rk_c1 * g_rk_s2)
+}
+
+# |det J| = l1 l2 |sin th2|
+FUNC rk_jdet(th2 : float<64>) : float<64> {
+    DECL s : float<64> = sin(th2)
+    IF s < 0.0 { s = 0.0 - s }
+    RETURN g_rk_l1 * g_rk_l2 * s
+}

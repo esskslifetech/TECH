@@ -1,0 +1,59 @@
+# tests/unvm/engines_test.tech — U3.5/U3.6/U3.7 bio + mechanical + robotics
+IMPORT unvm/engines/bio/sequence.tech
+IMPORT unvm/engines/mechanical/fea.tech
+IMPORT unvm/engines/robotics/kinematics.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# ---- U3.5 Smith-Waterman: AGT (query) vs ACGT (db) ---------------------------
+# alphabet A=1 C=2 G=3 T=4; query AGT, db ACGT
+sw_set1(0, 1)
+sw_set1(1, 2)
+sw_set1(2, 3)
+sw_set1(3, 4)
+sw_set2(0, 1)
+sw_set2(1, 3)
+sw_set2(2, 4)
+YIELD cert_bound(801, sw_run(4, 3), 4, 0)
+
+# self vs self: AGCT vs AGCT -> 2 * 4 = 8
+sw_set2(0, 1)
+sw_set2(1, 3)
+sw_set2(2, 2)
+sw_set2(3, 4)
+sw_set1(0, 1)
+sw_set1(1, 3)
+sw_set1(2, 2)
+sw_set1(3, 4)
+YIELD cert_bound(802, sw_run(4, 4), 8, 0)
+
+# ---- U3.6 FEA: tip load 3 -> u = (3, 6, 9), U = 13.5 -------------------------
+fe_assemble()
+fe_solve(3.0)
+YIELD cert_bound(803, m3(g_fe_u[1]), 3000, 1)
+YIELD cert_bound(804, m3(g_fe_u[2]), 6000, 1)
+YIELD cert_bound(805, m3(g_fe_u[3]), 9000, 1)
+YIELD cert_bound(806, m3(fe_energy(3.0)), 13500, 1)
+
+# ---- U3.7 robotics: FK/IK/FK round-trip + Jacobian determinant ----------------
+rk_fk(0.4, 0.8)
+DECL ox : float<64> = g_rk_x
+DECL oy : float<64> = g_rk_y
+rk_ik(ox, oy)
+DECL dx : int<64> = m3(g_rk_fx - ox)
+IF dx < 0 { dx = 0 - dx }
+DECL dy : int<64> = m3(g_rk_fy - oy)
+IF dy < 0 { dy = 0 - dy }
+YIELD cert_bound(807, dx + dy, 0, 4)
+YIELD cert_bound(808, m3(g_rk_c2 - cos(0.8)), 0, 2)
+# |det J| at th2 = 0.8 is sin(0.8) = 0.717356
+YIELD cert_bound(809, m3(rk_jdet(0.8)), 717, 2)
+
+YIELD cert_fails()
+YIELD cert_verify()
