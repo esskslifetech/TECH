@@ -27,7 +27,8 @@ VM = bootstrap/stage0/vm
         test-ai test-chemical test-physics test-quantum test-qaoa \
         test-engines test-substrate test-cross-domain test-intent \
         test-certificates test-interval test-neuro test-edge \
-        test-frontier test-dist3 test-unvm
+        test-frontier test-dist3 test-unvm \
+        test-fuse test-hoist test-vqe test-bv test-qaoa-ring
 
 all: build
 
@@ -284,11 +285,37 @@ test-qaoa: build
 test-dist3: build
 	./techc compile examples/dist_node.tech -o build/dist_node.tbc
 	python3 tests/dist_coordinator.py 3 17932
+test-fuse: build
+	./techc link tests/unvm/fuse_test.tech build/fuse_test.tech
+	./techc compile build/fuse_test.tech -o build/fuse_test.tbc
+	bootstrap/stage0/vm build/fuse_test.tbc | tee build/out_fuse.txt
+	python3 tests/expect.py build/out_fuse.txt 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1
+test-hoist: build
+	./techc link tests/unvm/hoist_test.tech build/hoist_test.tech
+	./techc compile build/hoist_test.tech -o build/hoist_test.tbc
+	bootstrap/stage0/vm build/hoist_test.tbc | tee build/out_hoist.txt
+	python3 tests/expect.py build/out_hoist.txt 1 1 1 1 1 1 1 1 1 1 0 1
+test-vqe: build
+	./techc link tests/unvm/vqe_test.tech build/vqe_test.tech
+	./techc compile build/vqe_test.tech -o build/vqe_test.tbc
+	bootstrap/stage0/vm build/vqe_test.tbc | tee build/out_vqe.txt
+	python3 tests/expect.py build/out_vqe.txt 1 1 1 1 0 1
+test-bv: build
+	./techc link tests/unvm/bv_test.tech build/bv_test.tech
+	./techc compile build/bv_test.tech -o build/bv_test.tbc
+	bootstrap/stage0/vm build/bv_test.tbc | tee build/out_bv.txt
+	python3 tests/expect.py build/out_bv.txt 1 1 1 1 1 1 1 0 1
+test-qaoa-ring: build
+	./techc link tests/unvm/qring_test.tech build/qring_test.tech
+	./techc compile build/qring_test.tech -o build/qring_test.tbc
+	bootstrap/stage0/vm build/qring_test.tbc | tee build/out_qring.txt
+	python3 tests/expect.py build/out_qring.txt 1 1 1 1 1 1 0 1
 
 test-unvm: build test-ucg test-ucg-opt test-scientific test-math test-signal test-ai \
            test-chemical test-physics test-quantum test-qaoa test-engines \
            test-substrate test-cross-domain test-intent test-certificates \
-           test-interval test-neuro test-edge test-frontier test-dist3
+           test-interval test-neuro test-edge test-frontier test-dist3 \
+           test-fuse test-hoist test-vqe test-bv test-qaoa-ring
 	@echo "=== ALL UNVM PLAN SUITES GREEN ==="
 
 test-all: build test test-fs test-compress test-mcp test-pgo test-nl \

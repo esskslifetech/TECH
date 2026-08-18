@@ -1,0 +1,179 @@
+# ============================================================================
+# unvm/ucg/fuse.tech — Layer 3 Level-3: cross-domain rewrite/fusion engine
+#
+# A general pattern-rewrite engine over the UCG (the plan's Level-3
+# cross_domain_fuse row), closing the item previously listed as the honest
+# next step. Rewrites are guarded, counted, and semantics-preserving by
+# certificate: before/after evaluation is bit-identical and ucg_check()
+# still reports zero contract errors after every fired rule.
+#
+# Rules (each returns how many times it fired):
+#   X0 uf_bridge_const  — constant domain broadcast: a const feeding a
+#      bridge is cloned into the bridge's target domain/type and the bridge
+#      retires (constants are universal; crossing them needs no consent).
+#      The clone is appended at the end of the SoA, creating a FORWARD
+#      edge; pre-compaction evaluation is still exact because consts cache
+#      their value at construction, and uo_compact() restores topological
+#      order (Kahn re-id) so every downstream pass is sound again.
+#   X1 uf_fma           — cross-domain fusion: add(mul(x,y), z) with an
+#      exclusive, same-domain, same-type mul interior rewrites in place to
+#      a single fma(x,y,z) node (op 18). z may legitimately be a bridge
+#      node — that is computation from another domain fused with explicit
+#      U6 consent, the defining Level-3 pattern.
+#   X2 uf_mul1          — algebraic identity: mul by an exact 1.0 const is
+#      bypassed (its live consumers re-point at the other operand).
+# Every rule strictly reduces the number of live nodes, so the fixpoint
+# uf_run() terminates. Rules leave op-0 carcasses and stray edge slots
+# behind; finish with uo_liveness_reset/uo_marklive/uo_compact() to get a
+# clean, dense, U8-serializable graph again (that pairing is on purpose).
+# ============================================================================
+IMPORT unvm/ucg/optimize.tech
+
+DECL g_uf_last : int<64> = 0
+
+# live-consumer count of node n (edges from non-dead nodes back to n)
+FUNC uf_uses(n : int<64>) : int<64> {
+    DECL uses : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF g_u_op[i] != 0 {
+            DECL j : int<64> = 0
+            WHILE j < g_u_nin[i] {
+                IF g_u_es[g_u_in0[i] + j] == n { uses = uses + 1 }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN uses
+}
+
+# re-point every live edge sourced at `from` to `to`
+FUNC uf_redirect(from : int<64>, to : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF g_u_op[i] != 0 && i != from {
+            DECL j : int<64> = 0
+            WHILE j < g_u_nin[i] {
+                IF g_u_es[g_u_in0[i] + j] == from {
+                    g_u_es[g_u_in0[i] + j] = to
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+# ---- X0: bridge-of-const elimination ---------------------------------------
+FUNC uf_bridge_const() : int<64> {
+    DECL fires : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF g_u_op[i] == 16 {
+            DECL s : int<64> = g_u_es[g_u_in0[i]]
+            IF g_u_op[s] == 1 && uf_uses(i) >= 1 {
+                # clone the const into the bridge's target domain/type;
+                # consts are universal, so no U6 consent is required
+                DECL c : int<64> = ucg_const(g_u_ty[i], g_u_dom[i],
+                                             g_u_val[s])
+                uf_redirect(i, c)
+                g_u_op[i] = 0
+                fires = fires + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN fires
+}
+
+# ---- X1: add(mul(x,y), z) -> fma(x,y,z) ------------------------------------
+FUNC uf_fma() : int<64> {
+    DECL fires : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF g_u_op[i] == 2 && g_u_nin[i] == 2 {
+            DECL i0 : int<64> = g_u_in0[i]
+            DECL p : int<64> = g_u_es[i0]
+            DECL q : int<64> = g_u_es[i0 + 1]
+            DECL m : int<64> = 0 - 1
+            DECL z : int<64> = 0 - 1
+            IF g_u_op[p] == 4 && g_u_nin[p] == 2 && uf_uses(p) == 1 &&
+               g_u_dom[p] == g_u_dom[i] && g_u_ty[p] == g_u_ty[i] {
+                m = p
+                z = q
+            }
+            IF m < 0 {
+                IF g_u_op[q] == 4 && g_u_nin[q] == 2 && uf_uses(q) == 1 &&
+                   g_u_dom[q] == g_u_dom[i] && g_u_ty[q] == g_u_ty[i] {
+                    m = q
+                    z = p
+                }
+            }
+            IF m >= 0 {
+                DECL m0 : int<64> = g_u_in0[m]
+                # the fma's three edges must go somewhere fresh: the flat
+                # edge array cannot grow in place mid-array, so append;
+                # uo_compact() restores the dense layout afterwards
+                DECL ne0 : int<64> = g_u_ne
+                g_u_es[g_u_ne] = g_u_es[m0]
+                g_u_eb[g_u_ne] = 0
+                g_u_ne = g_u_ne + 1
+                g_u_es[g_u_ne] = g_u_es[m0 + 1]
+                g_u_eb[g_u_ne] = 0
+                g_u_ne = g_u_ne + 1
+                g_u_es[g_u_ne] = z
+                g_u_eb[g_u_ne] = 0
+                g_u_ne = g_u_ne + 1
+                g_u_op[i] = 18
+                g_u_in0[i] = ne0
+                g_u_nin[i] = 3
+                g_u_op[m] = 0
+                fires = fires + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN fires
+}
+
+# ---- X2: mul by exact 1.0 -> bypass ----------------------------------------
+FUNC uf_mul1() : int<64> {
+    DECL fires : int<64> = 0
+    DECL one : int<64> = f64bits(1.0)
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF g_u_op[i] == 4 && g_u_nin[i] == 2 {
+            DECL i0 : int<64> = g_u_in0[i]
+            DECL p : int<64> = g_u_es[i0]
+            DECL q : int<64> = g_u_es[i0 + 1]
+            DECL keep : int<64> = 0 - 1
+            IF g_u_op[p] == 1 && g_u_aux[p] == one { keep = q }
+            IF g_u_op[q] == 1 && g_u_aux[q] == one { keep = p }
+            IF keep >= 0 {
+                uf_redirect(i, keep)
+                g_u_op[i] = 0
+                fires = fires + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN fires
+}
+
+# ---- fixpoint over the rule set ---------------------------------------------
+FUNC uf_run() : int<64> {
+    DECL total : int<64> = 0
+    DECL any : int<64> = 1
+    DECL guard : int<64> = 0
+    WHILE any > 0 && guard < 64 {
+        any = 0
+        any = any + uf_bridge_const()
+        any = any + uf_fma()
+        any = any + uf_mul1()
+        total = total + any
+        guard = guard + 1
+    }
+    g_uf_last = total
+    RETURN total
+}

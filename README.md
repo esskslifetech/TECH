@@ -179,19 +179,21 @@ Graph (UCG) → domain engines → multi-substrate execution, with
 sha256-certified results. See **docs/UNVM.md** for the full status matrix.
 
 ```
-make test-unvm      # 19 suites: UCG core + lowering, UCG optimizer,
+make test-unvm      # 25 suites: UCG core + lowering, UCG optimizer,
                     # certificates + interval verification, scientific/
                     # math/signal/AI/chemical/physics/bio/mech/robotics
-                    # engines, quantum statevector + QAOA, neuromorphic,
-                    # substrate selection, edge C codegen, cross-domain,
+                    # engines, quantum statevector + QAOA/VQE/BV/ring-QAOA,
+                    # neuromorphic, substrate selection, edge C codegen,
+                    # cross-domain + Level-3 fusion, loop-invariant hoist,
                     # intent, frontier, N-node distributed
 ```
 
 | Layer | Entry points |
 |-------|--------------|
-| UCG (IR) | `unvm/ucg/core.tech`, `unvm/ucg/lower.tech` (UCG→TECH→CPU, bit-exact) |
-| Trust | `unvm/verification/certificates.tech` (hash-chained certs, tamper-proof) |
+| UCG (IR) | `unvm/ucg/core.tech`, `unvm/ucg/lower.tech` (UCG→TECH→CPU, bit-exact), `unvm/ucg/optimize.tech` + `unvm/ucg/fuse.tech` (Level-1/2/3 passes) |
+| Trust | `unvm/verification/certificates.tech` (hash-chained certs, tamper-proof), `unvm/verification/interval.tech` (V0.2) |
 | Domain engines | `unvm/engines/{scientific,math,signal,ai,chemical,physics,bio,mechanical,robotics,frontier}` |
+| Quantum algorithms | `unvm/engines/quantum/{qaoa,qaoa_ring,vqe,bv}.tech` on the statevector substrate |
 | Substrates | CPU/JIT (pre-existing), quantum statevector `unvm/substrates/quantum.tech`, GPU model, distributed, `select.tech` placement |
 | Intent layer | `unvm/intent/math_parse.tech` (LaTeX subset), `intent/thought_patterns.tech` |
 

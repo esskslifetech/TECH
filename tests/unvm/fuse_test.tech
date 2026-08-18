@@ -1,0 +1,86 @@
+# tests/unvm/fuse_test.tech — Level-3 cross-domain rewrite/fusion engine
+#
+# Scenario: a physics-domain constant (dom 100) crosses an explicit bridge
+# into the AI domain (dom 200) where it feeds add(mul(x,y), z). The Level-3
+# fixpoint must perform, with exact certificates:
+#   X0 constant broadcast   bridge-of-const cloned into the target domain
+#   X1 fused multiply-add   add(mul(x,y), bridge(z)) -> fma(x,y,broadcast)
+#   X2 identity removal     mul(1.0, s) bypassed inside its consumer
+# then uo_compact() physically removes the 5 carcasses and Kahn-restores
+# topological order (X0's clone is a deliberate forward edge). The graph
+# checks clean (U2/U6), evaluates bit-identical at every stage, round-trips
+# through U8 serialization, and V0.2 interval uncertainty propagates
+# rigorously through the fused node (op 18) end to end.
+#
+#   root = (1.0 * ((3*4) + bridge(2.0))) * 5 = 70            (target 70000)
+IMPORT unvm/ucg/fuse.tech
+IMPORT unvm/verification/interval.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL pk : int<64> = ucg_const(ts, 100, 2.0)          # physics const
+DECL ax : int<64> = ucg_const(ts, 200, 3.0)          # AI consts
+DECL ay : int<64> = ucg_const(ts, 200, 4.0)
+DECL am : int<64> = ucg_bin(4, ts, 200, ax, ay)      # 3*4 in AI dom
+DECL ab : int<64> = ucg_bridge(ts, 200, pk)          # U6 consent 100->200
+DECL as : int<64> = ucg_bin(2, ts, 200, am, ab)      # (3*4) + bridged 2
+DECL one : int<64> = ucg_const(ts, 200, 1.0)
+DECL at : int<64> = ucg_bin(4, ts, 200, one, as)     # 1.0 * s
+DECL fv : int<64> = ucg_const(ts, 200, 5.0)
+DECL root : int<64> = ucg_bin(4, ts, 200, at, fv)    # root = (1.0*s) * 5
+
+DECL v0 : int<64> = m3(ucg_eval(root))
+YIELD cert_bound(1701, ucg_check(), 0, 0)
+YIELD cert_bound(1702, v0, 70000, 0)
+YIELD cert_bound(1703, g_u_nn, 10, 0)
+
+# Level-3 fixpoint: exactly three rewrites (one per rule)
+YIELD cert_bound(1704, uf_run(), 3, 0)
+
+# semantics preserved, bit-exact, before any cleanup
+YIELD cert_bound(1705, m3(ucg_eval(root)), 70000, 0)
+
+# physical compaction: 11 nodes (10 + the X0 clone) -> 6 live nodes
+uo_liveness_reset()
+uo_marklive(root)
+YIELD cert_bound(1706, uo_compact(), 5, 0)
+YIELD cert_bound(1707, g_u_nn, 6, 0)
+YIELD cert_bound(1708, ucg_check(), 0, 0)
+DECL newroot : int<64> = g_uc_map[root]
+YIELD cert_bound(1709, m3(ucg_eval(newroot)), 70000, 0)
+
+# compaction restored the dense topological layout: U8 round-trip is
+# digest-equal and evaluates identically in a fresh universe
+ucg_save("build/fuse1.bin")
+ucg_digest()
+DECL d1 : buf<> = strbuf("")
+DECL i : int<64> = 0
+WHILE i < 32 {
+    d1[len(d1)] = g_u_dig[i]
+    i = i + 1
+}
+ucg_reset()
+YIELD cert_bound(1710, ucg_load("build/fuse1.bin"), 1, 0)
+ucg_digest()
+YIELD cert_bound(1711, ucg_dig_eq(d1, g_u_dig), 1, 0)
+YIELD cert_bound(1712, m3(ucg_eval(newroot)), 70000, 0)
+
+# Level-3 uncertainty propagation through the fused node: the broadcast
+# clone (node 3) takes +-0.01; the root interval ([69.95,70.05]) must
+# contain the true value with width 0.1.
+iv_set(3, 1.99, 2.01)
+iv_run(6)
+DECL vt : float<64> = ucg_eval(5)
+YIELD cert_bound(1713, iv_contains(5, vt), 1, 0)
+YIELD cert_bound(1714, m3(iv_width(5)), 100, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

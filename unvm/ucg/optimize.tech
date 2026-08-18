@@ -2,10 +2,12 @@
 # unvm/ucg/optimize.tech — UCG optimization passes (plan Layer 3)
 #
 # Level 1 (domain-agnostic): constant folding on the graph (extends Pass-3
-# semantics to UCG nodes), common-subexpression merge, and dead-node
-# accounting. Level 2 lives with the engines (see dsp.conv_method and
-# linalg.la_mults counters). Every pass is semantics-preserving by
-# certificate: the optimized graph evaluates bit-identical to the original.
+# semantics to UCG nodes), common-subexpression merge, dead-node accounting,
+# loop-invariant hoisting (re-evaluation-invariant prefix motion), and
+# physical graph compaction. Level 2 lives with the engines (see
+# dsp.conv_method and linalg.la_mults counters). Every pass is
+# semantics-preserving by certificate: the optimized graph evaluates
+# bit-identical to the original.
 # ============================================================================
 IMPORT unvm/ucg/core.tech
 
@@ -14,9 +16,11 @@ DECL g_uo_map : buf<512, int<64>> = null   # cse canonical representative
 # ---- constant folding --------------------------------------------------------
 # Any arithmetic node whose inputs are all constant is replaced by a const
 # node carrying the folded value. rand (17) and bridge (16) are excluded:
-# rand is effectful (U1), bridge has contract meaning.
+# rand is effectful (U1), bridge has contract meaning. fma (18) is pure and
+# folds like any other arithmetic node.
 FUNC uo_foldable_op(op : int<64>) : int<64> {
     IF op >= 2 && op <= 15 { RETURN 1 }
+    IF op == 18 { RETURN 1 }
     RETURN 0
 }
 
@@ -100,16 +104,21 @@ FUNC uo_cse() : int<64> {
 # ---- dead nodes relative to a root ------------------------------------------
 DECL g_uo_live : buf<512, int<64>> = null
 
-FUNC uo_dead(root : int<64>) : int<64> {
+# liveness marking shared by accounting and compaction; multi-root safe:
+# call once per root (marks are cumulative), uo_liveness_reset() restarts.
+FUNC uo_liveness_reset() {
     DECL i : int<64> = 0
     WHILE i < g_u_nn {
         g_uo_live[i] = 0
         i = i + 1
     }
-    # all ancestors of root are live; ids are topological (inputs < node),
-    # so a DESCENDING sweep with parent->input propagation suffices
+}
+
+# all ancestors of root are live; ids are topological (inputs < node),
+# so a DESCENDING sweep with parent->input propagation suffices
+FUNC uo_marklive(root : int<64>) {
     g_uo_live[root] = 1
-    i = root
+    DECL i : int<64> = root
     WHILE i >= 0 {
         IF g_uo_live[i] == 1 {
             DECL j : int<64> = 0
@@ -120,8 +129,13 @@ FUNC uo_dead(root : int<64>) : int<64> {
         }
         i = i - 1
     }
+}
+
+FUNC uo_dead(root : int<64>) : int<64> {
+    uo_liveness_reset()
+    uo_marklive(root)
     DECL dead : int<64> = 0
-    i = 0
+    DECL i : int<64> = 0
     WHILE i <= root {
         IF g_uo_live[i] == 0 { dead = dead + 1 }
         i = i + 1
@@ -129,7 +143,180 @@ FUNC uo_dead(root : int<64>) : int<64> {
     RETURN dead
 }
 
+# ---- physical compaction: dead-node removal, not just accounting -----------
+# Compacts to the marked live set (op != 0) with Kahn-ordered re-id: a node
+# receives the next free id only once every input is assigned. This is not
+# cosmetic ordering: rewrite rules (X0 constant broadcast) legitimately
+# create FORWARD edges (a young node consumed by an older one), so the
+# original array order cannot be assumed topological. Compaction restores
+# both invariants — dense edges (in0[i] = in0[i-1] + nin[i-1]) and inputs
+# with smaller ids — so forward evaluation, hoist-marking, and the U8
+# serializer are all sound again afterwards. g_uc_map holds old -> new id.
+DECL g_uc_map : buf<512, int<64>> = null
+DECL g_uc_inv : buf<512, int<64>> = null    # new id -> old id
+DECL g_uc_op  : buf<512, int<64>> = null
+DECL g_uc_dom : buf<512, int<64>> = null
+DECL g_uc_ty  : buf<512, int<64>> = null
+DECL g_uc_eff : buf<512, int<64>> = null
+DECL g_uc_aux : buf<512, int<64>> = null
+DECL g_uc_nin : buf<512, int<64>> = null
+DECL g_uc_in0 : buf<512, int<64>> = null
+DECL g_uc_hit : buf<512, int<64>> = null
+DECL g_uc_val : buf<512, float<64>> = null
+DECL g_uc_es  : buf<2048, int<64>> = null
+DECL g_uc_eb  : buf<2048, int<64>> = null
+DECL g_uc_from : int<64> = 0
+DECL g_uc_to : int<64> = 0
+
+FUNC uo_compact() : int<64> {
+    g_uc_from = g_u_nn
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        g_uc_map[i] = 0 - 1
+        i = i + 1
+    }
+    # count the live set
+    DECL left : int<64> = 0
+    i = 0
+    WHILE i < g_u_nn {
+        IF g_uo_live[i] == 1 && g_u_op[i] != 0 { left = left + 1 }
+        i = i + 1
+    }
+    # Kahn: deterministic (ascending old id within each sweep)
+    DECL n : int<64> = 0
+    WHILE left > 0 {
+        DECL progress : int<64> = 0
+        i = 0
+        WHILE i < g_u_nn {
+            IF g_uo_live[i] == 1 && g_u_op[i] != 0 && g_uc_map[i] < 0 {
+                DECL ready : int<64> = 1
+                DECL k : int<64> = 0
+                WHILE k < g_u_nin[i] {
+                    IF g_uc_map[g_u_es[g_u_in0[i] + k]] < 0 { ready = 0 }
+                    k = k + 1
+                }
+                IF ready == 1 {
+                    g_uc_map[i] = n
+                    g_uc_inv[n] = i
+                    n = n + 1
+                    left = left - 1
+                    progress = 1
+                }
+            }
+            i = i + 1
+        }
+        IF progress == 0 { left = 0 }   # DAG contract; a cycle would bail
+    }
+    # rebuild in the new topological order (scratch, then copy back)
+    DECL e : int<64> = 0
+    DECL ni : int<64> = 0
+    WHILE ni < n {
+        DECL i2 : int<64> = g_uc_inv[ni]
+        DECL ne0 : int<64> = e
+        DECL k2 : int<64> = 0
+        WHILE k2 < g_u_nin[i2] {
+            g_uc_es[e] = g_uc_map[g_u_es[g_u_in0[i2] + k2]]
+            g_uc_eb[e] = g_u_eb[g_u_in0[i2] + k2]
+            e = e + 1
+            k2 = k2 + 1
+        }
+        g_uc_op[ni] = g_u_op[i2]
+        g_uc_dom[ni] = g_u_dom[i2]
+        g_uc_ty[ni] = g_u_ty[i2]
+        g_uc_eff[ni] = g_u_eff[i2]
+        g_uc_aux[ni] = g_u_aux[i2]
+        g_uc_nin[ni] = g_u_nin[i2]
+        g_uc_in0[ni] = ne0
+        g_uc_val[ni] = g_u_val[i2]
+        g_uc_hit[ni] = g_u_hit[i2]
+        ni = ni + 1
+    }
+    i = 0
+    WHILE i < n {
+        g_u_op[i] = g_uc_op[i]
+        g_u_dom[i] = g_uc_dom[i]
+        g_u_ty[i] = g_uc_ty[i]
+        g_u_eff[i] = g_uc_eff[i]
+        g_u_aux[i] = g_uc_aux[i]
+        g_u_nin[i] = g_uc_nin[i]
+        g_u_in0[i] = g_uc_in0[i]
+        g_u_val[i] = g_uc_val[i]
+        g_u_hit[i] = g_uc_hit[i]
+        i = i + 1
+    }
+    i = 0
+    WHILE i < e {
+        g_u_es[i] = g_uc_es[i]
+        g_u_eb[i] = g_uc_eb[i]
+        i = i + 1
+    }
+    g_u_nn = n
+    g_u_ne = e
+    g_uc_to = n
+    RETURN g_uc_from - g_uc_to
+}
+
 # evaluation over canonical representatives (post-CSE)
 FUNC ucg_eval_cse(id : int<64>) : float<64> {
     RETURN ucg_eval(g_uo_map[id])
+}
+
+# ---- Level 1: loop-invariant hoisting --------------------------------------
+# The UCG's evaluation sites are its implicit loops: ucg_eval re-runs the
+# whole prefix every time the graph is evaluated (time-stepping engines
+# evaluate the same graph thousands of times). A node is re-evaluation
+# INVARIANT exactly when it is effect-free (U1 bitmask 0) and every
+# ancestor is invariant; such a node's value never changes between
+# evaluations and is hoisted: computed once, then kept in cache. Only
+# non-invariant nodes (rand branches, or anything downstream of one)
+# re-execute. Bit-exact by construction: hoisted nodes hold the exact
+# float the full evaluation produced; the rand stream consumption order
+# is unchanged, so seeded runs reproduce (U7). Precondition: topological
+# input order (true by construction, or after uo_compact()).
+DECL g_ui_inv : buf<512, int<64>> = null   # 1 invariant, 2 non-invariant
+DECL g_ui_nhoist : int<64> = 0             # nodes skipped by last hoisted eval
+
+FUNC ui_mark(root : int<64>) : int<64> {
+    DECL count : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i <= root {
+        IF g_u_op[i] == 17 || g_u_eff[i] != 0 {
+            g_ui_inv[i] = 2
+        }
+        ELSE {
+            DECL inn : int<64> = 1
+            DECL j : int<64> = 0
+            WHILE j < g_u_nin[i] {
+                IF g_ui_inv[g_u_es[g_u_in0[i] + j]] != 1 { inn = 0 }
+                j = j + 1
+            }
+            IF inn == 1 {
+                g_ui_inv[i] = 1
+                count = count + 1
+            }
+            ELSE {
+                g_ui_inv[i] = 2
+            }
+        }
+        i = i + 1
+    }
+    RETURN count
+}
+
+# hoisted evaluation: identical semantics to ucg_eval(root), recomputing
+# only the non-invariant prefix; g_ui_nhoist reports how much was hoisted
+FUNC ucg_eval_hoisted(root : int<64>) : float<64> {
+    g_ui_nhoist = 0
+    DECL i : int<64> = 0
+    WHILE i <= root {
+        IF g_ui_inv[i] == 1 {
+            g_ui_nhoist = g_ui_nhoist + 1
+        }
+        ELSE {
+            g_u_val[i] = ucg_eval1(i)
+            g_u_hit[i] = g_u_hit[i] + 1
+        }
+        i = i + 1
+    }
+    RETURN g_u_val[root]
 }

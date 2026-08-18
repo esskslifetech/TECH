@@ -45,17 +45,34 @@ FUNC iv_run(n : int<64>) {
                 g_iv_hi[i] = g_u_val[i]
             }
         }
-        IF op >= 2 && op <= 15 {
+        IF (op >= 2 && op <= 15) || op == 18 {
             DECL a : int<64> = g_u_es[g_u_in0[i]]
             DECL al : float<64> = g_iv_lo[a]
             DECL ah : float<64> = g_iv_hi[a]
             DECL bl : float<64> = 0.0
             DECL bh : float<64> = 0.0
             DECL bb : int<64> = 0 - 1
+            DECL cl : float<64> = 0.0
+            DECL ch : float<64> = 0.0
             IF g_u_nin[i] >= 2 {
                 bb = g_u_es[g_u_in0[i] + 1]
                 bl = g_iv_lo[bb]
                 bh = g_iv_hi[bb]
+            }
+            IF g_u_nin[i] >= 3 {
+                cl = g_iv_lo[g_u_es[g_u_in0[i] + 2]]
+                ch = g_iv_hi[g_u_es[g_u_in0[i] + 2]]
+            }
+            IF op == 18 {
+                # fma: a*b + c — product bounds, then add the c interval.
+                # Reproduces the exact fused arithmetic: p_lo + c_lo <=
+                # a*b + c <= p_hi + c_hi, so containment is rigorous.
+                DECL f1 : float<64> = al * bl
+                DECL f2 : float<64> = al * bh
+                DECL f3 : float<64> = ah * bl
+                DECL f4 : float<64> = ah * bh
+                g_iv_lo[i] = iv_mn(f1, iv_mn(f2, iv_mn(f3, f4))) + cl
+                g_iv_hi[i] = iv_mx(f1, iv_mx(f2, iv_mx(f3, f4))) + ch
             }
             IF op == 2 {
                 g_iv_lo[i] = al + bl

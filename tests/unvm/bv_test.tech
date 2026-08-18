@@ -1,0 +1,32 @@
+# tests/unvm/bv_test.tech — Bernstein-Vazirani on the statevector substrate
+#
+# The hidden string is recovered exactly, with one oracle query instead of
+# the n classically required; per-qubit read probabilities are certified
+# exactly 0/1 (probability-1 algorithm, no sampling), and the ancilla must
+# finish exactly at |-> (p = 1/2) — the oracle leaves no residue.
+IMPORT unvm/engines/quantum/bv.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# hidden string 1011b = 11 over 4 data qubits
+YIELD cert_bound(2001, bv_run(11, 4), 11, 0)
+YIELD cert_bound(2002, g_bv_queries, 1, 0)         # one quantum query
+YIELD cert_bound(2003, bv_read_err(11), 0, 0)      # register read is exact
+YIELD cert_bound(2004, m3(q_prob(4)), 500, 0)      # ancilla back at |->
+
+# a second string (0110b = 6) shows the oracle is data-driven, not luck
+YIELD cert_bound(2005, bv_run(6, 4), 6, 0)
+YIELD cert_bound(2006, g_bv_queries, 2, 0)         # one query per solve
+
+# shot-domain determinism: a qubit certified p=1 yields 64/64 seeded shots
+q_seed(5)
+YIELD cert_bound(2007, q_measure(2, 64), 64, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

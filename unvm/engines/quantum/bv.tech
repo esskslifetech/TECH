@@ -1,0 +1,73 @@
+# ============================================================================
+# unvm/engines/quantum/bv.tech — deeper quantum algorithm: Bernstein-Vazirani
+#
+# Solves the hidden-string problem on the statevector substrate within the
+# existing gate set (H X Z S Rz CNOT CZ — no new primitives):
+#
+#   bv oracle f_a(x) = a . x (mod 2), hidden string a over n data qubits.
+#   Quantumly a is recovered with ONE oracle query; classically every bit
+#   must be probed (n queries in the worst case). The separation is made
+#   machine-checkable by counting oracle invocations in g_bv_queries.
+#
+# Protocol (data qubits 0..n-1, ancilla qubit n):
+#   X on ancilla, H everywhere, one oracle pass (CNOT i->anc per set bit),
+#   H on the data register, then read the register. The post-oracle data
+#   state is EXACTLY |a>, so the recovered register is deterministic with
+#   probability 1 — the certificate checks per-qubit probabilities are
+#   exactly 0 or 1 and the ancilla finishes back at |-> (p = 1/2).
+# ============================================================================
+IMPORT unvm/substrates/quantum.tech
+
+DECL g_bv_queries : int<64> = 0
+DECL g_bv_n : int<64> = 4
+
+# one Bernstein-Vazirani query + full protocol; returns recovered register
+FUNC bv_run(a : int<64>, n : int<64>) : int<64> {
+    g_bv_n = n
+    q_init(n + 1)
+    q_x(n)                    # ancilla |1>
+    q_h(n)                    # ancilla |->
+    DECL i : int<64> = 0
+    WHILE i < n {
+        q_h(i)                # uniform superposition over the register
+        i = i + 1
+    }
+    g_bv_queries = g_bv_queries + 1     # the ONE oracle invocation
+    i = 0
+    WHILE i < n {
+        IF (a //// (1 << i)) % 2 == 1 {
+            q_cnot(i, n)
+        }
+        i = i + 1
+    }
+    i = 0
+    WHILE i < n {
+        q_h(i)
+        i = i + 1
+    }
+    DECL rec : int<64> = 0
+    i = 0
+    WHILE i < n {
+        IF q_prob(i) >= 0.5 { rec = rec + (1 << i) }
+        i = i + 1
+    }
+    RETURN rec
+}
+
+FUNC bv_milli(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+# sum over data qubits of |p(g) - bit_g(a)| in milli — 0 for an exact read
+FUNC bv_read_err(a : int<64>) : int<64> {
+    DECL err : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_bv_n {
+        DECL p : int<64> = bv_milli(q_prob(i)) - 1000 * q_bit(a, i)
+        IF p < 0 { p = 0 - p }
+        err = err + p
+        i = i + 1
+    }
+    RETURN err
+}

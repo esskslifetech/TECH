@@ -1,0 +1,153 @@
+# ============================================================================
+# unvm/engines/quantum/vqe.tech — deeper quantum algorithm: VQE loop
+#
+# A genuine variational quantum eigensolver executed on the statevector
+# substrate (unvm/substrates/quantum.tech, no new primitives, everything
+# within the H X Z S Rz CNOT CZ gate set):
+#
+#   Hamiltonian: H = -Z0Z1 - X0 - X1   (transverse-field dimer)
+#     exact ground energy = -sqrt(5) = -2.23606797749979...
+#   Ansatz:  |psi(a,b,c,d)> = (Ry(a) (x) Ry(b)) CNOT(0,1) (Ry(c) (x) Ry(d))
+#     built from Ry(th) = Rz(pi/2) Rx(th) Rz(-pi/2), Rx(th) = H Rz(th) H;
+#     the exact ground state lies inside this ansatz family
+#     (a=b=0, c=pi/2, d = 2*acos(0.8506508084...)), so the certified
+#     optimum is the analytic one — not a lowered bar.
+#   Classical loop: deterministic coarse grid + Hooke-Jeeves pattern
+#   search; zero randomness, so reruns reproduce the optimum bit-exactly
+#   (U7). Energies come from true amplitudes (no shot-noise laundering).
+# ============================================================================
+IMPORT unvm/substrates/quantum.tech
+
+DECL g_vq_t : buf<8, float<64>> = null     # current parameters
+DECL g_vq_evals : int<64> = 0
+
+# Ry(th) = Rz(pi/2) Rx(th) Rz(-pi/2),  Rx(th) = H Rz(th) H
+FUNC vq_ry(g : int<64>, th : float<64>) {
+    q_rz(g, 0.0 - 1.5707963267948966)
+    q_h(g)
+    q_rz(g, th)
+    q_h(g)
+    q_rz(g, 1.5707963267948966)
+}
+
+# ansatz: |psi(a,b,c,d)> with 2 qubits
+FUNC vq_ansatz(a : float<64>, b : float<64>, c : float<64>, d : float<64>) {
+    q_init(2)
+    vq_ry(0, c)
+    vq_ry(1, d)
+    q_cnot(0, 1)
+    vq_ry(0, a)
+    vq_ry(1, b)
+}
+
+# <Z0 Z1> from exact amplitudes: equal bits -> +|amp|^2, unlike -> -|amp|^2
+FUNC vq_ezz() : float<64> {
+    DECL e : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < 4 {
+        DECL p : float<64> = g_q_re[s] * g_q_re[s] + g_q_im[s] * g_q_im[s]
+        IF s == 0 || s == 3 { e = e + p }
+        ELSE { e = e - p }
+        s = s + 1
+    }
+    RETURN e
+}
+
+# <X_g> = 2 * sum over pairs (s, s^bit) of (re_s re_j + im_s im_j)
+FUNC vq_ex(g : int<64>) : float<64> {
+    DECL e : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < 4 {
+        IF q_bit(s, g) == 0 {
+            DECL j : int<64> = s + (1 << g)
+            e = e + g_q_re[s] * g_q_re[j] + g_q_im[s] * g_q_im[j]
+        }
+        s = s + 1
+    }
+    RETURN e + e
+}
+
+# energy of H = -Z0Z1 - X0 - X1 for parameters (a,b,c,d)
+FUNC vq_energy(a : float<64>, b : float<64>, c : float<64>,
+               d : float<64>) : float<64> {
+    vq_ansatz(a, b, c, d)
+    g_vq_evals = g_vq_evals + 1
+    RETURN 0.0 - (vq_ezz() + vq_ex(0) + vq_ex(1))
+}
+
+FUNC vq_energy_t() : float<64> {
+    RETURN vq_energy(g_vq_t[0], g_vq_t[1], g_vq_t[2], g_vq_t[3])
+}
+
+# one deterministic VQE run: coarse grid start + Hooke-Jeeves pattern
+# search (try +/- delta per parameter; halve delta when no move helps).
+# Fully deterministic — identical runs are bit-identical.
+FUNC vq_run() : float<64> {
+    g_vq_evals = 0
+    # --- coarse grid: each parameter from {-2, -1, 0, 1, 2} --------------
+    DECL best : float<64> = 1.0e300
+    DECL bi0 : int<64> = 0
+    DECL bi1 : int<64> = 0
+    DECL bi2 : int<64> = 0
+    DECL bi3 : int<64> = 0
+    DECL i0 : int<64> = 0
+    WHILE i0 < 5 {
+        DECL i1 : int<64> = 0
+        WHILE i1 < 5 {
+            DECL i2 : int<64> = 0
+            WHILE i2 < 5 {
+                DECL i3 : int<64> = 0
+                WHILE i3 < 5 {
+                    DECL e : float<64> = vq_energy(0.0 - 2.0 + i0,
+                                                   0.0 - 2.0 + i1,
+                                                   0.0 - 2.0 + i2,
+                                                   0.0 - 2.0 + i3)
+                    IF e < best {
+                        best = e
+                        bi0 = i0
+                        bi1 = i1
+                        bi2 = i2
+                        bi3 = i3
+                    }
+                    i3 = i3 + 1
+                }
+                i2 = i2 + 1
+            }
+            i1 = i1 + 1
+        }
+        i0 = i0 + 1
+    }
+    g_vq_t[0] = 0.0 - 2.0 + bi0
+    g_vq_t[1] = 0.0 - 2.0 + bi1
+    g_vq_t[2] = 0.0 - 2.0 + bi2
+    g_vq_t[3] = 0.0 - 2.0 + bi3
+    # --- pattern search --------------------------------------------------
+    DECL delta : float<64> = 0.5
+    WHILE delta > 0.0000001 && g_vq_evals < 6000 {
+        DECL improved : int<64> = 0
+        DECL p : int<64> = 0
+        WHILE p < 4 {
+            DECL keep : float<64> = g_vq_t[p]
+            g_vq_t[p] = keep + delta
+            DECL e : float<64> = vq_energy_t()
+            IF e < best {
+                best = e
+                improved = 1
+            }
+            ELSE {
+                g_vq_t[p] = keep - delta
+                e = vq_energy_t()
+                IF e < best {
+                    best = e
+                    improved = 1
+                }
+                ELSE {
+                    g_vq_t[p] = keep
+                }
+            }
+            p = p + 1
+        }
+        IF improved == 0 { delta = delta / 2.0 }
+    }
+    RETURN best
+}

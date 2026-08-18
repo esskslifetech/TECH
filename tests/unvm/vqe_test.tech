@@ -1,0 +1,32 @@
+# tests/unvm/vqe_test.tech — variational quantum eigensolver on the
+# statevector substrate: the full loop (ansatz circuit -> exact energy ->
+# deterministic classical optimizer) is machine-verified against the
+# analytic ground energy of H = -Z0Z1 - X0 - X1, which is -sqrt(5).
+IMPORT unvm/engines/quantum/vqe.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# |00> has energy -(+1) = -1 exactly (ezz=1, ex=0): the product starting
+# point is certified before optimization
+YIELD cert_bound(1901, m3(vq_energy(0.0, 0.0, 0.0, 0.0)), 0 - 1000, 0)
+
+# the VQE loop must land on the analytic ground energy -sqrt(5) = -2.23606...
+DECL e1 : float<64> = vq_run()
+YIELD cert_bound(1902, m3(e1), 0 - 2236, 3)
+
+# determinism (U7): identical rerun is bit-identical
+DECL e2 : float<64> = vq_run()
+YIELD cert_bound(1903, m3(e2 - e1), 0, 0)
+
+# the classical optimizer's exact evaluation budget (records algorithm cost:
+# 625-point coarse grid + 395 pattern-search evaluations)
+YIELD cert_bound(1904, g_vq_evals, 1020, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

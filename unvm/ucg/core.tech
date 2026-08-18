@@ -41,7 +41,9 @@ DECL g_u_hit : buf<512, int<64>> = null    # evaluation counts (PGO hook)
 # ---- op kinds ---------------------------------------------------------------
 # 1 const, 2 add, 3 sub, 4 mul, 5 div, 6 pow, 7 neg, 8 sqrt, 9 sin, 10 cos,
 # 11 exp, 12 log, 13 abs, 14 min, 15 max, 16 bridge (identity, U6 consent),
-# 17 rand (U7; effects bit 4 = randomness)
+# 17 rand (U7; effects bit 4 = randomness),
+# 18 fma (3 inputs: a*b + c; produced by the Level-3 fusion engine —
+#    unvm/ucg/fuse.tech; pure, foldable, serializable like any arith node)
 
 # ---- type registry (family, d1 dimension, M/L/T unit exponents) -------------
 DECL g_ty_fam : buf<64, int<64>> = null
@@ -212,8 +214,10 @@ FUNC ucg_eval1(i : int<64>) : float<64> {
     DECL i0 : int<64> = g_u_in0[i]
     DECL av : float<64> = 0.0
     DECL bv : float<64> = 0.0
+    DECL cv : float<64> = 0.0
     IF g_u_nin[i] >= 1 { av = g_u_val[g_u_es[i0]] }
     IF g_u_nin[i] >= 2 { bv = g_u_val[g_u_es[i0 + 1]] }
+    IF g_u_nin[i] >= 3 { cv = g_u_val[g_u_es[i0 + 2]] }
     IF op == 1 { RETURN g_u_val[i] }   # consts are cached at construction
     IF op == 2 { RETURN av + bv }
     IF op == 3 { RETURN av - bv }
@@ -231,6 +235,7 @@ FUNC ucg_eval1(i : int<64>) : float<64> {
     IF op == 15 { IF av > bv { RETURN av } RETURN bv }
     IF op == 16 { RETURN av }
     IF op == 17 { RETURN ucg_randf() }
+    IF op == 18 { RETURN av * bv + cv }
     RETURN 0.0
 }
 

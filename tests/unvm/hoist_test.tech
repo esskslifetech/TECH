@@ -1,0 +1,61 @@
+# tests/unvm/hoist_test.tech — Level-1 loop-invariant hoisting + the second
+# compaction scenario (multi-root liveness).
+#
+# The graph models a hot evaluation loop: a pure invariant chain (t3's
+# subtree, 5 nodes incl. the rand's dummy input const) feeding a node that
+# also consumes a fresh rand each evaluation. After a full seeded
+# evaluation, hoisted evaluation must (a) reproduce the seeded result
+# bit-exactly on re-seed (the rand stream order is untouched), (b) skip all
+# 5 invariant nodes, (c) leave their hit-counters frozen while the rand
+# node's counter advances. Multi-root compaction then keeps both named
+# roots live, drops exactly the orphan const, and both roots evaluate
+# identical to before — with ids remapped through g_uc_map.
+IMPORT unvm/ucg/optimize.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL t0 : int<64> = ucg_const(ts, 0, 3.0)          # invariant chain
+DECL t1 : int<64> = ucg_bin(2, ts, 0, t0, t0)
+DECL t2 : int<64> = ucg_bin(4, ts, 0, t1, t1)
+DECL t3 : int<64> = ucg_bin(2, ts, 0, t2, t2)      # 72
+DECL q0 : int<64> = ucg_const(ts, 0, 0.0)          # rand's dummy input
+DECL rn : int<64> = ucg_un(17, ts, 0, q0)          # only non-invariant leaf
+DECL rt : int<64> = ucg_bin(2, ts, 0, t3, rn)      # root: 72 + rand
+DECL jk : int<64> = ucg_const(ts, 0, 99.0)         # orphan (never reaped)
+
+YIELD cert_bound(1801, ui_mark(rt), 5, 0)
+
+ucg_seed(7)
+DECL v1 : int<64> = m3(ucg_eval(rt))               # full evaluation
+ucg_seed(7)
+DECL v2 : int<64> = m3(ucg_eval_hoisted(rt))       # hoisted, same seed
+YIELD cert_bound(1802, v2 - v1, 0, 0)
+YIELD cert_bound(1803, g_ui_nhoist, 5, 0)
+YIELD cert_bound(1804, g_u_hit[t3], 1, 0)          # computed exactly once
+
+# third evaluation, no re-seed: still hoists the same 5; rand consumed anew
+DECL v3 : int<64> = m3(ucg_eval_hoisted(rt))
+YIELD cert_bound(1805, g_u_hit[rn], 3, 0)
+YIELD cert_bound(1806, g_ui_nhoist, 5, 0)
+
+# second root sharing the chain: s1 = t0*t0 = 9; compact on {rt, s1}
+DECL s1 : int<64> = ucg_bin(4, ts, 0, t0, t0)
+uo_liveness_reset()
+uo_marklive(rt)
+uo_marklive(s1)
+YIELD cert_bound(1807, uo_compact(), 1, 0)         # only the orphan drops
+YIELD cert_bound(1808, g_u_nn, 8, 0)
+YIELD cert_bound(1809, m3(ucg_eval(g_uc_map[s1])), 9000, 0)
+ucg_seed(7)
+YIELD cert_bound(1810, m3(ucg_eval(g_uc_map[rt])) - v1, 0, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

@@ -5,7 +5,7 @@ verified. Everything runs on the repo's real self-hosting toolchain. Run the
 whole battery:
 
 ```
-make test-unvm          # 14 suites, 150+ machine-verified certificates
+make test-unvm          # 25 suites, 154 machine-verified certificates
 make test-all           # evolution plan + unvm plan together
 ```
 
@@ -26,8 +26,9 @@ make test-all           # evolution plan + unvm plan together
 
 `unvm/ucg/core.tech`
 
-- Node SoA: id, 18 op kinds (const, arith, pow, transcendentals, min/max,
-  bridge, rand), domain tag, type tag, **effects bitmask (U1)**, input edges
+- Node SoA: id, 19 op kinds (const, arith, pow, transcendentals, min/max,
+  bridge, rand, and op 18 `fma` — written only by the Level-3 fusion
+  engine), domain tag, type tag, **effects bitmask (U1)**, input edges
   with **bridge-consent flags (U6)**, cached value, evaluation counters
   (PGO hook, U2.8).
 - **U1.2 types**: extensible registry (family + dimension + M/L/T unit
@@ -54,9 +55,11 @@ make test-all           # evolution plan + unvm plan together
 - **V0.3 cross-substrate**: CPU vs GPU-model, 1024-element map, 0 mismatches
   (`make test-substrate`).
 - **V0.2 — WORKING**: `unvm/verification/interval.tech` propagates rigorous
-  [lo,hi] intervals through every UCG op (U3 uncertainty contract), certifies
+  [lo,hi] intervals through every UCG op (U3 uncertainty contract),
+  including op 18 `fma` written by the Level-3 fusion engine; certifies
   containment of true values and exact widths, and detects catastrophic
-  cancellation via the w/(|v|+w) collapse criterion (`make test-interval`).
+  cancellation via the w/(|v|+w) collapse criterion (`make test-interval`;
+  fused-graph containment also certified by `make test-fuse`).
 - V0.1 contract propagation: UCG nodes carry contracts via type + bounds
   metadata (basic form verified); fuller algebras — future.
 - V0.4 Lean4/Coq emission — BLOCKED-GAP (no proof toolchain in environment).
@@ -95,6 +98,9 @@ make test-all           # evolution plan + unvm plan together
 | Analog / Optical | — | FRONTIER-SPEC (per plan timeline) |
 | Substrate selection (U3.10) | `unvm/substrates/select.tech` | WORKING — plan's own rules, 6/6 routing decisions certified; U4 data-movement cost per contract U4 |
 | Quantum algorithms (frontier-adjacent) | `unvm/engines/quantum/qaoa.tech` — p=1 QAOA on K3 max-cut, exact statevector objectives | **WORKING** — `make test-qaoa`: baseline 1.500, sweep optimum 1.920 at β=π/8, max-cut mass 96.0%, deterministic rerun |
+| Quantum algorithm: VQE | `unvm/engines/quantum/vqe.tech` — full variational loop on H = −Z0Z1−X0−X1: Ry⊗Ry–CNOT–Ry⊗Ry ansatz (Ry built from Rz+H only), exact-amplitude energies, deterministic grid + pattern-search optimizer | **WORKING** — `make test-vqe`: optimum lands on the analytic ground −√5 = −2.236 (ansatz contains the ground state), 1020 classical evals, rerun bit-identical |
+| Quantum algorithm: Bernstein-Vazirani | `unvm/engines/quantum/bv.tech` — 4 data qubits + ancilla, oracle by CNOT set | **WORKING** — `make test-bv`: hidden string recovered exactly with ONE oracle query (vs 4 classical), per-bit read probabilities certified exactly 0/1, ancilla residue-free at \|−⟩ (p = 1/2 exact) |
+| Quantum algorithm: larger QAOA | `unvm/engines/quantum/qaoa_ring.tech` — generic edge-list p=1 QAOA; ring C5 on 5 qubits | **WORKING** — `make test-qaoa-ring`: uniform baseline 2.5 exact, sweep optimum 3.750 at β=3π/8 γ=π/8, 87.9% max-cut mass, deterministic rerun |
 
 ## Layer 4 — Intent Engine
 
@@ -105,23 +111,50 @@ make test-all           # evolution plan + unvm plan together
 | Natural language (NL-Speak) | `nlp/*` (evolution plan) → reused | WORKING (pre-existing; UNVM conversational subset = PARTIAL — single-shot forms in thought_patterns) |
 | Visual/spatial parsing | — | FRONTIER-SPEC |
 
-## Layer 3 optimization passes — `unvm/ucg/optimize.tech`  [WORKING]
+## Layer 3 optimization passes — `unvm/ucg/optimize.tech` + `unvm/ucg/fuse.tech`  [WORKING]
 
-`make test-ucg-opt` certifies every pass is semantics-preserving:
+`make test-ucg-opt`, `make test-fuse`, and `make test-hoist` certify every
+pass is semantics-preserving:
 
 - **Level 1 — constant folding**: `(2.5+1.5)×rand` folds exactly one node to
-  a cached const (4.0), effectful `rand` never folded.
+  a cached const (4.0), effectful `rand` never folded. `fma` folds like
+  any pure arithmetic node.
 - **Level 1 — CSE**: duplicate subtree `(a+b)` merges 3 nodes; post-CSE
   evaluation is bit-identical; dead accounting via descending liveness
   sweep counts the merged nodes exactly (3).
+- **Level 1 — loop-invariant hoisting** (`test-hoist`): a node is
+  re-evaluation-invariant iff effect-free with invariant ancestors.
+  `ui_mark` classifies the prefix; `ucg_eval_hoisted` recomputes only the
+  non-invariant nodes — bit-exact under re-seeding (rand stream order
+  untouched), 5/5 invariants hoisted per evaluation, hit-counters prove
+  the invariant subtree is computed exactly once while the rand node's
+  counter advances.
+- **Physical graph compaction** (`uo_compact`): real dead-node removal,
+  not accounting. Kahn-ordered re-id — rewrite rules legitimately create
+  forward edges (X0's broadcast clone is consumed by an older node), so
+  compaction restores both invariants (dense edges, topological order);
+  after it, the U8 serialize→load→digest round trip is equal again, which
+  the suite proves on a post-rewrite graph.
+- **Level 3 — cross-domain rewrite/fusion engine** (`test-fuse`, closes
+  the item previously bounded as the honest next step): guarded pattern
+  rules with a terminating fixpoint (`uf_run`), each firing counted and
+  certified bit-exact:
+  - **X0** constant domain broadcast: bridge-of-const retires, the const
+    is cloned into the target domain/type (constants are universal, no
+    U6 consent needed);
+  - **X1** `add(mul(x,y), z)` → single `fma(x,y,z)` node — including when
+    `z` is a bridge node: cross-domain computation fused with explicit
+    consent, the defining Level-3 pattern;
+  - **X2** multiplication by exact 1.0 bypassed.
+  On the suite graph the fixpoint fires exactly 3 rewrites, evaluation
+  stays at 70000 through rules→compaction→serialize→load→re-eval,
+  `ucg_check()` stays 0, and V0.2 interval uncertainty propagates
+  rigorously through the fused node ([69.95, 70.05], width 0.1).
 - **Level 2 — spectral_optim**: `conv_method(n,k)` follows the `n·k` vs
   `6·n·log2n` cost rule ((64,3)→direct, (1024,64)→FFT); FFT circular
   convolution ≡ direct convolution to 2 milli over 64 taps.
 - **Level 2 — linalg_optim**: Strassen 2×2 reduces 8 multiplies to 7 with
   a result identical to naive within 0 tolerance (integer-bound case).
-- Level-3 cross_domain fusion: demonstrated as composition through bridge
-  nodes in `make test-cross-domain`; a general rewrite engine remains the
-  honest next step (identified, bounded).
 
 ## Machine contracts discovered during UNVM execution
 

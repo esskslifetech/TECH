@@ -1,0 +1,33 @@
+# tests/unvm/qring_test.tech — p=1 QAOA max-cut on larger graphs:
+# the ring C5 (5 qubits), driven through the generic edge-list engine.
+IMPORT unvm/engines/quantum/qaoa_ring.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+qr_ring(5)
+
+# beta=gamma=0 leaves |+>^5: exact uniform expectation = edges/2 = 2.5
+YIELD cert_bound(2101, m3(qr_expect(0.0, 0.0)), 2500, 0)
+
+# exact grid sweep: optimum 3.75 at beta=3pi/8, gamma=pi/8 (cell 6,2),
+# strictly above the 2.5 baseline; 87.9% of the probability mass sits on
+# max-cut (=4) states at the optimum.
+DECL best : float<64> = qr_sweep()
+YIELD cert_bound(2102, m3(best), 3750, 0)
+YIELD cert_bound(2103, g_qr_bi, 6, 0)
+YIELD cert_bound(2104, g_qr_bj, 2, 0)
+qr_circuit(g_qr_bi * 0.19634954084936207, g_qr_bj * 0.19634954084936207)
+YIELD cert_bound(2105, m3(qr_pmass(4)), 879, 0)
+
+# determinism (U7): the rerun sweep reproduces the optimum bit-exactly
+DECL best2 : float<64> = qr_sweep()
+YIELD cert_bound(2106, m3(best2 - best), 0, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

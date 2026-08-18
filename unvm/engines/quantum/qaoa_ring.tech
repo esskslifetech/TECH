@@ -1,0 +1,133 @@
+# ============================================================================
+# unvm/engines/quantum/qaoa_ring.tech — deeper quantum algorithm: QAOA on
+# larger graphs (U4 frontier-adjacent, ring C5 on 5 qubits)
+#
+# Generalizes unvm/engines/quantum/qaoa.tech (K3) to an explicit edge-list
+# graph so the classical outer loop and the cost/mixer construction are
+# proven beyond a single hardwired triangle. p=1 QAOA max-cut on the
+# 5-ring, executed exactly on the statevector substrate (expectations from
+# true amplitudes; the same H X Z S Rz CNOT CZ gate set — no new machine
+# facilities):
+#
+#   state prep  |+>^5        (H on all)
+#   cost layer  CNOT Rz(2g) CNOT  per ring edge
+#   mixer       RX(2b) = H Rz(2b) H  per qubit
+#
+# Certificates pinned by tests/unvm/qring_test.tech:
+#   uniform baseline = E/2 = 2.5 exactly; the exact-sweep optimum strictly
+#   beats it; max-cut (=4) probability mass at the optimum; full rerun
+#   determinism (U7). The p=1 optimum of max-cut on an odd ring is known
+#   to sit strictly between baseline and maximum — the suite measures and
+#   pins the exact cell of the pi/16 grid and its value.
+# ============================================================================
+IMPORT unvm/substrates/quantum.tech
+
+DECL g_qr_ea : buf<32, int<64>> = null
+DECL g_qr_el : buf<32, int<64>> = null
+DECL g_qr_ne : int<64> = 0
+DECL g_qr_nq : int<64> = 5
+
+DECL g_qr_be : float<64> = 0.0
+DECL g_qr_bi : int<64> = 0
+DECL g_qr_bj : int<64> = 0
+
+# load the ring of n qubits into the edge list (n >= 3)
+FUNC qr_ring(n : int<64>) {
+    g_qr_ne = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        g_qr_ea[g_qr_ne] = i
+        g_qr_el[g_qr_ne] = (i + 1) % n
+        g_qr_ne = g_qr_ne + 1
+        i = i + 1
+    }
+    g_qr_nq = n
+}
+
+FUNC qr_xor(a : int<64>, b : int<64>) : int<64> {
+    IF a == b { RETURN 0 }
+    RETURN 1
+}
+
+# number of cut edges of the loaded graph for basis state s
+FUNC qr_cut(s : int<64>) : int<64> {
+    DECL c : int<64> = 0
+    DECL e : int<64> = 0
+    WHILE e < g_qr_ne {
+        c = c + qr_xor(q_bit(s, g_qr_ea[e]), q_bit(s, g_qr_el[e]))
+        e = e + 1
+    }
+    RETURN c
+}
+
+# full p=1 circuit: prep, cost layer, mixer (state left resident for
+# further analysis, e.g. qr_pmass below)
+FUNC qr_circuit(beta : float<64>, gamma : float<64>) {
+    q_init(g_qr_nq)
+    DECL i : int<64> = 0
+    WHILE i < g_qr_nq {
+        q_h(i)
+        i = i + 1
+    }
+    DECL e : int<64> = 0
+    WHILE e < g_qr_ne {
+        q_cnot(g_qr_ea[e], g_qr_el[e])
+        q_rz(g_qr_el[e], 2.0 * gamma)
+        q_cnot(g_qr_ea[e], g_qr_el[e])
+        e = e + 1
+    }
+    i = 0
+    WHILE i < g_qr_nq {
+        q_h(i)
+        q_rz(i, 2.0 * beta)
+        q_h(i)
+        i = i + 1
+    }
+}
+
+# expected cut for one (beta, gamma) — exact, from true amplitudes
+FUNC qr_expect(beta : float<64>, gamma : float<64>) : float<64> {
+    qr_circuit(beta, gamma)
+    DECL e : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        e = e + q_pstate(s) * qr_cut(s)
+        s = s + 1
+    }
+    RETURN e
+}
+
+# probability mass on states cutting at least cmin edges (must be called
+# immediately after qr_circuit / qr_expect for the same parameters)
+FUNC qr_pmass(cmin : int<64>) : float<64> {
+    DECL p : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF qr_cut(s) >= cmin { p = p + q_pstate(s) }
+        s = s + 1
+    }
+    RETURN p
+}
+
+# coarse pi/16 grid sweep; best expectation + cell recorded in globals
+FUNC qr_sweep() : float<64> {
+    g_qr_be = 0.0
+    g_qr_bi = 0
+    g_qr_bj = 0
+    DECL i : int<64> = 1
+    WHILE i < 16 {
+        DECL j : int<64> = 1
+        WHILE j < 16 {
+            DECL e : float<64> = qr_expect(i * 0.19634954084936207,
+                                           j * 0.19634954084936207)
+            IF e > g_qr_be {
+                g_qr_be = e
+                g_qr_bi = i
+                g_qr_bj = j
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN g_qr_be
+}
