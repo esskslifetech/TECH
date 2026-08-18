@@ -22,7 +22,12 @@ VM = bootstrap/stage0/vm
         test-fs test-compress test-patterns test-mcp test-pgo \
         test-nl test-parallel test-mempool test-gpu test-dist \
         test-link test-kernel test-bootstrap test-cross test-all \
-        kernel kernel-image kernel-test qemu package-help
+        kernel kernel-image kernel-test qemu package-help \
+        test-ucg test-ucg-opt test-scientific test-math test-signal \
+        test-ai test-chemical test-physics test-quantum test-qaoa \
+        test-engines test-substrate test-cross-domain test-intent \
+        test-certificates test-interval test-neuro test-edge \
+        test-frontier test-dist3 test-unvm
 
 all: build
 
@@ -244,10 +249,46 @@ test-frontier: build
 	bootstrap/stage0/vm build/frontier_test.tbc | tee build/out_frontier.txt
 	python3 tests/expect.py build/out_frontier.txt 1 1 1 1 1 58 5 0 1
 
-test-unvm: build test-ucg test-scientific test-math test-signal test-ai \
-           test-chemical test-physics test-quantum test-engines \
+test-ucg-opt: build
+	./techc link tests/unvm/ucgopt_test.tech build/ucgopt_test.tech
+	./techc compile build/ucgopt_test.tech -o build/ucgopt_test.tbc
+	bootstrap/stage0/vm build/ucgopt_test.tbc | tee build/out_ucgopt.txt
+	python3 tests/expect.py build/out_ucgopt.txt 1 1 1 1 1 1 1 1 1 1 1 1 0 1
+
+test-interval: build
+	./techc link tests/unvm/interval_test.tech build/interval_test.tech
+	./techc compile build/interval_test.tech -o build/interval_test.tbc
+	bootstrap/stage0/vm build/interval_test.tbc | tee build/out_interval.txt
+	python3 tests/expect.py build/out_interval.txt 1 1 1 1 1 1 1 0 1
+
+test-neuro: build
+	./techc compile tests/unvm/neuro_test.tech -o build/neuro_test.tbc
+	bootstrap/stage0/vm build/neuro_test.tbc | tee build/out_neuro.txt
+	python3 tests/expect.py build/out_neuro.txt 1 1 10 17 1 23 0 1
+
+test-edge: build
+	./techc link tests/unvm/edge_test.tech build/edge_test.tech
+	./techc compile build/edge_test.tech -o build/edge_test.tbc
+	bootstrap/stage0/vm build/edge_test.tbc | tee build/out_edge_gen.txt
+	gcc -O0 -o build/edge_app build/edge_app.c -lm
+	./build/edge_app | tee build/out_edge_run.txt
+	python3 tests/expect.py build/out_edge_gen.txt 3750000
+	python3 tests/expect.py build/out_edge_run.txt 3750000
+
+test-qaoa: build
+	./techc link tests/unvm/qaoa_test.tech build/qaoa_test.tech
+	./techc compile build/qaoa_test.tech -o build/qaoa_test.tbc
+	bootstrap/stage0/vm build/qaoa_test.tbc | tee build/out_qaoa.txt
+	python3 tests/expect.py build/out_qaoa.txt 1 1 1 1920 960 2 15 0 1
+
+test-dist3: build
+	./techc compile examples/dist_node.tech -o build/dist_node.tbc
+	python3 tests/dist_coordinator.py 3 17932
+
+test-unvm: build test-ucg test-ucg-opt test-scientific test-math test-signal test-ai \
+           test-chemical test-physics test-quantum test-qaoa test-engines \
            test-substrate test-cross-domain test-intent test-certificates \
-           test-frontier
+           test-interval test-neuro test-edge test-frontier test-dist3
 	@echo "=== ALL UNVM PLAN SUITES GREEN ==="
 
 test-all: build test test-fs test-compress test-mcp test-pgo test-nl \

@@ -179,10 +179,12 @@ Graph (UCG) → domain engines → multi-substrate execution, with
 sha256-certified results. See **docs/UNVM.md** for the full status matrix.
 
 ```
-make test-unvm      # 14 suites: UCG core + lowering, certificates,
-                    # scientific/math/signal/AI/chemical/physics/bio/
-                    # mech/robotics engines, quantum statevector substrate,
-                    # substrate selection, cross-domain, intent, frontier
+make test-unvm      # 19 suites: UCG core + lowering, UCG optimizer,
+                    # certificates + interval verification, scientific/
+                    # math/signal/AI/chemical/physics/bio/mech/robotics
+                    # engines, quantum statevector + QAOA, neuromorphic,
+                    # substrate selection, edge C codegen, cross-domain,
+                    # intent, frontier, N-node distributed
 ```
 
 | Layer | Entry points |

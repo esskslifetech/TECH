@@ -4,7 +4,8 @@
 # merges results id-ordered, verifies against the closed form, HALTs nodes.
 import socket, subprocess, sys, time, os
 
-PORT = 17931
+PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 17931
+NPROC = int(sys.argv[1]) if len(sys.argv) > 1 else 2
 N = 96
 CHUNKS = 6
 EXPECT_TOTAL = sum(i * i for i in range(N))
@@ -21,12 +22,12 @@ tbc = os.path.join(root, "build/dist_node.tbc")
 procs = [subprocess.Popen([vm, tbc, str(PORT)],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True)
-         for _ in range(2)]
+         for _ in range(NPROC)]
 
 conns = []
 try:
     srv.settimeout(15)
-    for _ in range(2):
+    for _ in range(NPROC):
         c, _ = srv.accept()
         c.settimeout(15)
         conns.append(c)
@@ -41,9 +42,9 @@ try:
     # round-robin dispatch
     results = {}
     for idx, (jid, start, cnt) in enumerate(jobs):
-        conns[idx % 2].sendall(f"JOB {jid} {start} {cnt}\n".encode())
+        conns[idx % NPROC].sendall(f"JOB {jid} {start} {cnt}\n".encode())
 
-    bufs = [b"", b""]
+    bufs = [b""] * NPROC
     done = 0
     t0 = time.time()
     while done < CHUNKS and time.time() - t0 < 20:
@@ -83,7 +84,7 @@ try:
     for p in procs:
         out, _ = p.communicate(timeout=15)
         sys.stdout.write(out)
-    print("distributed: PASS" if ok else "distributed: FAIL")
+    print(f"distributed-{NPROC}node: PASS" if ok else "distributed: FAIL")
     sys.exit(0 if ok else 1)
 finally:
     for c in conns:

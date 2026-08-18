@@ -53,8 +53,12 @@ make test-all           # evolution plan + unvm plan together
   diverges (`make test-certificates` → honest 1, tampered 0, fresh 1).
 - **V0.3 cross-substrate**: CPU vs GPU-model, 1024-element map, 0 mismatches
   (`make test-substrate`).
+- **V0.2 — WORKING**: `unvm/verification/interval.tech` propagates rigorous
+  [lo,hi] intervals through every UCG op (U3 uncertainty contract), certifies
+  containment of true values and exact widths, and detects catastrophic
+  cancellation via the w/(|v|+w) collapse criterion (`make test-interval`).
 - V0.1 contract propagation: UCG nodes carry contracts via type + bounds
-  metadata (basic form verified); full propagation algebra — future.
+  metadata (basic form verified); fuller algebras — future.
 - V0.4 Lean4/Coq emission — BLOCKED-GAP (no proof toolchain in environment).
 
 ## Layer 2 — Domain engines (built and verified)
@@ -84,11 +88,13 @@ make test-all           # evolution plan + unvm plan together
 | CPU (multi-arch) | compiler.tech → .tbc → C machine; jit.c 3-arch | WORKING (pre-existing) |
 | GPU (SIMT) | `stdlib/gpu.tech` device model; cross-substrate suite | MODELED (CUDA/SPIR-V emission = BLOCKED-GAP) |
 | **Quantum (qubit)** | `unvm/substrates/quantum.tech` — full statevector sim ≤ 8 qubits: H X Z S Rz CNOT CZ, exact probabilities + seeded sampling. Bell ½-½ + parity 1, HZH = X, GHZ(3), Grover p=1, sin²-kickback, seeded reproducibility | **WORKING (as a simulator substrate; real QPU = BLOCKED-GAP)** |
-| Distributed (TCP) | `stdlib/distributed.tech` + u3 classification | WORKING (2 nodes) |
+| Distributed (TCP) | `stdlib/distributed.tech` + u3 classification | WORKING — extended to N nodes: `make test-dist3` runs 3 nodes (parametrized coordinator) |
 | FPGA (spatial) | `ss_classify` → tag 3 routing decision | MODELED (Verilog emission + sim = BLOCKED-GAP: no iverilog/Vivado) |
-| Edge/MCU | — | BLOCKED-GAP (constrained codegen) |
-| Neuromorphic / Analog / Optical | — | FRONTIER-SPEC (interfaces only, per plan timeline) |
-| Substrate selection (U3.10) | `unvm/substrates/select.tech` | WORKING — plan's own rules, 6/6 routing decisions certified; U4 data-movement cost noted in module header |
+| Edge/MCU | `unvm/substrates/edge_codegen.tech` — UCG → freestanding C | **WORKING**: U3.4 proven in-environment: emitted C compiled by gcc runs bit-exact (3750000 == ucg_eval), `make test-edge` |
+| Neuromorphic (spiking) | `unvm/substrates/neuromorphic.tech` — LIF neurons, refractory, ISI monotonicity | **WORKING (simulation substrate)** — `make test-neuro`: 10 spikes @I=1.2, 17 @I=1.6, refractory gap 23ms exact |
+| Analog / Optical | — | FRONTIER-SPEC (per plan timeline) |
+| Substrate selection (U3.10) | `unvm/substrates/select.tech` | WORKING — plan's own rules, 6/6 routing decisions certified; U4 data-movement cost per contract U4 |
+| Quantum algorithms (frontier-adjacent) | `unvm/engines/quantum/qaoa.tech` — p=1 QAOA on K3 max-cut, exact statevector objectives | **WORKING** — `make test-qaoa`: baseline 1.500, sweep optimum 1.920 at β=π/8, max-cut mass 96.0%, deterministic rerun |
 
 ## Layer 4 — Intent Engine
 
@@ -99,12 +105,23 @@ make test-all           # evolution plan + unvm plan together
 | Natural language (NL-Speak) | `nlp/*` (evolution plan) → reused | WORKING (pre-existing; UNVM conversational subset = PARTIAL — single-shot forms in thought_patterns) |
 | Visual/spatial parsing | — | FRONTIER-SPEC |
 
-## Layer 3 optimization passes (plan §UCG optimization)
-Level-1 (DCE/const-fold) exists in the MCP passes over emitted .tech
-(`mcp/pass3_optimize.tech`, evolution plan); UCG-native Level-2/3 passes
-(domain-aware rewrite engine, `cross_domain_fuse` optimizer) are the
-bounded next step — the UCG graph model + bridge rules (U6) they operate on
-are in place.
+## Layer 3 optimization passes — `unvm/ucg/optimize.tech`  [WORKING]
+
+`make test-ucg-opt` certifies every pass is semantics-preserving:
+
+- **Level 1 — constant folding**: `(2.5+1.5)×rand` folds exactly one node to
+  a cached const (4.0), effectful `rand` never folded.
+- **Level 1 — CSE**: duplicate subtree `(a+b)` merges 3 nodes; post-CSE
+  evaluation is bit-identical; dead accounting via descending liveness
+  sweep counts the merged nodes exactly (3).
+- **Level 2 — spectral_optim**: `conv_method(n,k)` follows the `n·k` vs
+  `6·n·log2n` cost rule ((64,3)→direct, (1024,64)→FFT); FFT circular
+  convolution ≡ direct convolution to 2 milli over 64 taps.
+- **Level 2 — linalg_optim**: Strassen 2×2 reduces 8 multiplies to 7 with
+  a result identical to naive within 0 tolerance (integer-bound case).
+- Level-3 cross_domain fusion: demonstrated as composition through bridge
+  nodes in `make test-cross-domain`; a general rewrite engine remains the
+  honest next step (identified, bounded).
 
 ## Machine contracts discovered during UNVM execution
 
