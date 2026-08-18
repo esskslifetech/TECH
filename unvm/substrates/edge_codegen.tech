@@ -1,0 +1,108 @@
+# ============================================================================
+# unvm/substrates/edge_codegen.tech — U3.4: constrained-codegen backend
+#
+# The edge/MCU path emits dependency-free C from a pure-arithmetic UCG and
+# the host gcc validates it end to end (C is this environment's stand-in for
+# the constrained toolchain: freestanding arithmetic, no libc math beyond
+# libm libm, single translation unit). The emitted program prints the result
+# in micro units; the Makefile compares byte-for-byte against ucg_eval.
+# ============================================================================
+IMPORT unvm/ucg/lower.tech
+
+FUNC ec_binop(b : buf<>, op : int<64>, a : int<64>, c : int<64>) {
+    IF op == 6 {
+        em_str(b, "pow(")
+        em_var(b, a)
+        em_str(b, ", ")
+        em_var(b, c)
+        em_str(b, ")")
+    }
+    ELSE {
+        em_var(b, a)
+        IF op == 2 { em_str(b, " + ") }
+        IF op == 3 { em_str(b, " - ") }
+        IF op == 4 { em_str(b, " * ") }
+        IF op == 5 { em_str(b, " / ") }
+        em_var(b, c)
+    }
+}
+
+FUNC ec_node(b : buf<>, i : int<64>) {
+    DECL op : int<64> = g_u_op[i]
+    DECL i0 : int<64> = g_u_in0[i]
+    em_str(b, "double v")
+    em_num(b, i)
+    em_str(b, " = ")
+    IF op == 1 {
+        DECL m : int<64> = ucg_micro(g_u_val[i])
+        IF m < 0 {
+            em_str(b, "0.0 - ")
+            em_num(b, 0 - m)
+        }
+        ELSE {
+            em_num(b, m)
+        }
+        em_str(b, ".0 / 1000000.0")
+    }
+    IF op >= 2 && op <= 6 {
+        ec_binop(b, op, g_u_es[i0], g_u_es[i0 + 1])
+    }
+    IF op == 7 {
+        em_str(b, "0.0 - ")
+        em_var(b, g_u_es[i0])
+    }
+    IF op == 8 {
+        em_str(b, "sqrt(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ")")
+    }
+    IF op == 9 {
+        em_str(b, "sin(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ")")
+    }
+    IF op == 10 {
+        em_str(b, "cos(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ")")
+    }
+    IF op == 11 {
+        em_str(b, "exp(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ")")
+    }
+    IF op == 12 {
+        em_str(b, "log(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ")")
+    }
+    IF op == 14 {
+        em_str(b, "fmin(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ", ")
+        em_var(b, g_u_es[i0 + 1])
+        em_str(b, ")")
+    }
+    IF op == 15 {
+        em_str(b, "fmax(")
+        em_var(b, g_u_es[i0])
+        em_str(b, ", ")
+        em_var(b, g_u_es[i0 + 1])
+        em_str(b, ")")
+    }
+    em_str(b, ";\n")
+}
+
+FUNC ec_emit(id : int<64>, path : str<utf8>) {
+    DECL b : buf<> = strbuf("")
+    em_str(b, "#include <stdio.h>\n#include <math.h>\nint main(void) {\n")
+    DECL i : int<64> = 0
+    WHILE i <= id {
+        ec_node(b, i)
+        i = i + 1
+    }
+    em_str(b, "printf(\"%lld\\n\", (long long)(v")
+    em_num(b, id)
+    em_str(b, " * 1000000.0 + 0.5));\nreturn 0;\n}\n")
+    save(path, b)
+}

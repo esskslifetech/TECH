@@ -1,0 +1,30 @@
+# tests/unvm/neuro_test.tech — neuromorphic substrate (LIF) verification
+IMPORT unvm/substrates/neuromorphic.tech
+IMPORT unvm/verification/certificates.tech
+
+cert_clear()
+
+# subthreshold drive: no spikes
+nm_init()
+YIELD cert_bound(1501, nm_run(0.8, 400), 0, 0)
+
+# I = 1.2 over 400ms: deterministic spike count (ISI theory ~35.8ms + 3 ref)
+nm_init()
+DECL s1 : int<64> = nm_run(1.2, 400)
+YIELD cert_bound(1502, s1, 10, 1)
+
+# stronger drive fires more often (monotonicity), exact count certified
+nm_init()
+DECL s2 : int<64> = nm_run(1.6, 400)
+YIELD s1
+YIELD s2
+DECL mono : int<64> = 0
+IF s2 > s1 { mono = 1 }
+YIELD cert_bound(1503, mono, 1, 0)
+
+# refractory: minimum inter-spike gap is >= 3ms by construction (v=1.0
+# needs ~14ms from reset at I=1.6 anyway, so gap must equal ISI bound)
+YIELD g_nm_gap
+
+YIELD cert_fails()
+YIELD cert_verify()

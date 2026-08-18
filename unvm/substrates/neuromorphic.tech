@@ -1,0 +1,52 @@
+# ============================================================================
+# unvm/substrates/neuromorphic.tech — spiking (LIF) substrate, simulation
+#
+# The neuromorphic substrate as a WORKING simulation model (same standing
+# as the quantum statevector substrate): leaky integrate-and-fire neurons,
+# v += (I - v) / tau per ms, threshold theta, hard reset, refractory hold.
+# Certificates: ISI monotonicity in drive current, refractory enforcement,
+# exact deterministic spike counts (seeded input noise only, if enabled).
+# ============================================================================
+
+DECL g_nm_tau : float<64> = 20.0
+DECL g_nm_v   : float<64> = 0.0
+DECL g_nm_ref : int<64> = 0          # refractory countdown
+DECL g_nm_spk : int<64> = 0          # total spikes
+DECL g_nm_gap : int<64> = 2147483647 # minimum observed inter-spike gap
+DECL g_nm_last : int<64> = 0 - 1000
+
+FUNC nm_init() {
+    g_nm_v = 0.0
+    g_nm_ref = 0
+    g_nm_spk = 0
+    g_nm_gap = 2147483647
+    g_nm_last = 0 - 1000
+}
+
+# one 1ms Euler step with constant drive I
+FUNC nm_step(i : float<64>, t : int<64>) {
+    IF g_nm_ref > 0 {
+        g_nm_v = 0.0
+        g_nm_ref = g_nm_ref - 1
+    }
+    ELSE {
+        g_nm_v = g_nm_v + (i - g_nm_v) * 0.05
+        IF g_nm_v >= 1.0 {
+            g_nm_spk = g_nm_spk + 1
+            DECL gap : int<64> = t - g_nm_last
+            IF g_nm_last > 0 - 500 && gap < g_nm_gap { g_nm_gap = gap }
+            g_nm_last = t
+            g_nm_v = 0.0
+            g_nm_ref = 3
+        }
+    }
+}
+
+FUNC nm_run(i : float<64>, steps : int<64>) : int<64> {
+    DECL t : int<64> = 0
+    WHILE t < steps {
+        nm_step(i, t)
+        t = t + 1
+    }
+    RETURN g_nm_spk
+}

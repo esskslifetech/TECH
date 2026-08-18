@@ -1,0 +1,109 @@
+# ============================================================================
+# unvm/engines/quantum/qaoa.tech — U4 frontier-adjacent: QAOA on K3 max-cut
+#
+# p=1 QAOA on the triangle, executed exactly on the statevector substrate
+# (no shot noise in the objective: expectations from the true amplitudes).
+#   state prep  |+++>        (H on all)
+#   cost layer  CNOT RZ(2g) CNOT  per edge (0,1),(1,2),(2,0)
+#   mixer       RX(2b) per qubit, with RX(th) = H RZ(th) H
+# Classical outer loop: coarse grid sweep over (beta, gamma), objective =
+# expected cut. Certificates: optimum beats the uniform baseline 3/2, the
+# sweep is deterministic, and the max-cut probability mass is reported.
+# ============================================================================
+IMPORT unvm/substrates/quantum.tech
+
+FUNC qa_xor(a : int<64>, b : int<64>) : int<64> {
+    IF a == b { RETURN 0 }
+    RETURN 1
+}
+
+# number of cut edges of the triangle for basis state s
+FUNC qa_cut(s : int<64>) : int<64> {
+    DECL b0 : int<64> = s % 2
+    DECL b1 : int<64> = (s //// 2) % 2
+    DECL b2 : int<64> = (s //// 4) % 2
+    RETURN qa_xor(b0, b1) + qa_xor(b1, b2) + qa_xor(b2, b0)
+}
+
+# cost unitary for edge (a, b): CNOT(a,b) Rz(2g, b) CNOT(a,b)
+FUNC qa_edge(a : int<64>, b : int<64>, g2 : float<64>) {
+    q_cnot(a, b)
+    q_rz(b, g2)
+    q_cnot(a, b)
+}
+
+# mixer: RX(b2) = H Rz(b2) H applied on qubit g
+FUNC qa_rx(g : int<64>, b2 : float<64>) {
+    q_h(g)
+    q_rz(g, b2)
+    q_h(g)
+}
+
+# run one QAOA circuit with parameters beta, gamma, return expected cut
+FUNC qa_expect(beta : float<64>, gamma : float<64>) : float<64> {
+    q_init(3)
+    q_h(0)
+    q_h(1)
+    q_h(2)
+    qa_edge(0, 1, 2.0 * gamma)
+    qa_edge(1, 2, 2.0 * gamma)
+    qa_edge(2, 0, 2.0 * gamma)
+    qa_rx(0, 2.0 * beta)
+    qa_rx(1, 2.0 * beta)
+    qa_rx(2, 2.0 * beta)
+    DECL e : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < 8 {
+        e = e + q_pstate(s) * qa_cut(s)
+        s = s + 1
+    }
+    RETURN e
+}
+
+# probability mass on max-cut states (cut == 2) for given parameters
+FUNC qa_pmax(beta : float<64>, gamma : float<64>) : float<64> {
+    q_init(3)
+    q_h(0)
+    q_h(1)
+    q_h(2)
+    qa_edge(0, 1, 2.0 * gamma)
+    qa_edge(1, 2, 2.0 * gamma)
+    qa_edge(2, 0, 2.0 * gamma)
+    qa_rx(0, 2.0 * beta)
+    qa_rx(1, 2.0 * beta)
+    qa_rx(2, 2.0 * beta)
+    DECL p : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < 8 {
+        IF qa_cut(s) == 2 { p = p + q_pstate(s) }
+        s = s + 1
+    }
+    RETURN p
+}
+
+DECL g_qa_be : float<64> = 0.0
+DECL g_qa_bi : int<64> = 0
+DECL g_qa_bj : int<64> = 0
+
+# coarse grid sweep; best (beta, gamma) indices into i*pi/16 recorded
+FUNC qa_sweep() : float<64> {
+    g_qa_be = 0.0
+    g_qa_bi = 0
+    g_qa_bj = 0
+    DECL i : int<64> = 1
+    WHILE i < 16 {
+        DECL j : int<64> = 1
+        WHILE j < 16 {
+            DECL e : float<64> = qa_expect(i * 0.19634954084936207,
+                                           j * 0.19634954084936207)
+            IF e > g_qa_be {
+                g_qa_be = e
+                g_qa_bi = i
+                g_qa_bj = j
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN g_qa_be
+}

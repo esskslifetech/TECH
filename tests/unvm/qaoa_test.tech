@@ -1,0 +1,34 @@
+# tests/unvm/qaoa_test.tech — U4-adjacent: QAOA p=1 on the K3 max-cut
+IMPORT unvm/engines/quantum/qaoa.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# exact statevector expectations: uniform baseline is 1.5
+YIELD cert_bound(1601, m3(qa_expect(0.0, 0.0)), 1500, 2)
+
+# grid sweep finds a parameter pair strictly above the baseline
+DECL best : float<64> = qa_sweep()
+DECL ok : int<64> = 0
+IF best > 1.65 { ok = 1 }
+YIELD cert_bound(1602, ok, 1, 0)
+
+# deterministic sweep: same best indices across a rerun
+DECL bi1 : int<64> = g_qa_bi
+DECL bj1 : int<64> = g_qa_bj
+qa_sweep()
+YIELD cert_bound(1603, (g_qa_bi - bi1) + (g_qa_bj - bj1), 0, 0)
+
+# report the exact milli expectation + max-cut mass at the optimum
+YIELD m3(g_qa_be)
+YIELD m3(qa_pmax(bi1 * 0.19634954084936207, bj1 * 0.19634954084936207))
+YIELD bi1
+YIELD bj1
+
+YIELD cert_fails()
+YIELD cert_verify()

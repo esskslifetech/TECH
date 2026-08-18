@@ -1,0 +1,14 @@
+# tests/unvm/edge_test.tech — U3.4: UCG -> C emission for constrained targets
+IMPORT unvm/substrates/edge_codegen.tech
+
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL x : int<64> = ucg_const(ts, 1, 2.5)
+DECL y : int<64> = ucg_const(ts, 1, 0.5)
+DECL s : int<64> = ucg_bin(2, ts, 1, x, y)            # 3.0
+DECL q : int<64> = ucg_bin(6, ts, 1, s, ucg_const(ts, 1, 2.0))  # 9.0
+DECL r : int<64> = ucg_un(8, ts, 1, q)                # 3.0
+DECL z : int<64> = ucg_bin(4, ts, 1, r, ucg_const(ts, 1, 1.25)) # 3.75
+
+ec_emit(z, "build/edge_app.c")
+YIELD ucg_micro(ucg_eval(z))        # expected micro (reference)
