@@ -1,0 +1,59 @@
+# nlp/nl_parse.tech — N1/N2: natural-language intent compiler for TECH.
+#
+# Usage: nl_parse <input.txt> <output.tech>
+# Grammar documented in nl_engine.tech / docs/EVOLUTION.md.
+
+IMPORT stdlib/nl_dict
+IMPORT nlp/nl_engine
+
+# ---------------- entrypoint ----------------
+DECL nl_in : str<utf8> = arg(0)
+DECL nl_outp : str<utf8> = arg(1)
+DECL nl_srcdata : buf<> = load(nl_in)
+DECL nl_bad : int<64> = 0
+IF nl_srcdata == null {
+    nl_bad = 1
+    YIELD "nl: cannot read input"
+}
+IF nl_bad == 0 {
+    nl_dict_init()
+    nl_unit_init()
+    DECL i : int<64> = 0
+    DECL n : int<64> = len(nl_srcdata)
+    WHILE i < n {
+        DECL ls : int<64> = i
+        WHILE i < n && nl_srcdata[i] != 10 {
+            i = i + 1
+        }
+        nl_low = strbuf("")
+        nl_orig = strbuf("")
+        DECL j : int<64> = ls
+        WHILE j < i {
+            DECL c : int<64> = nl_srcdata[j]
+            nl_orig[len(nl_orig)] = c
+            IF c >= 65 && c <= 90 {
+                c = c + 32
+            }
+            nl_low[len(nl_low)] = c
+            j = j + 1
+        }
+        nl_cp = 0
+        nl_ce = len(nl_low)
+        nl_lines = nl_lines + 1
+        IF nl_ce > 0 {
+            DECL ok : int<64> = nl_sentence()
+            IF ok == 0 {
+                nl_fail = nl_fail + 1
+                nl_apps(strbuf("# NLERROR line "))
+                nl_appdigits(nl_lines)
+                nl_nl()
+            }
+        }
+        i = i + 1
+    }
+    save(nl_outp, nl_out)
+    YIELD "nl: lines:"
+    YIELD nl_lines
+    YIELD "nl: failed:"
+    YIELD nl_fail
+}

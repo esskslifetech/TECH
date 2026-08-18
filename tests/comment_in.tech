@@ -1,0 +1,6 @@
+# This comment is prose, not a spec.
+DECL acc : int<64> = 0
+# add 5 to acc
+print acc
+# declare limit as 64-bit integer equals 6
+DECL limless : int<64> = 0

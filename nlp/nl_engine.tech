@@ -1,0 +1,1158 @@
+# nlp/nl_engine.tech — the TECH-Speak grammar engine (no entrypoint).
+# Import after stdlib/nl_dict. See nlp/nl_parse.tech for the grammar.
+
+# ---------------- globals ----------------
+DECL nl_low : buf<> = strbuf("")
+DECL nl_orig : buf<> = strbuf("")
+DECL nl_cp : int<64> = 0
+DECL nl_ce : int<64> = 0
+
+DECL nl_out : buf<> = strbuf("")
+DECL nl_atom : buf<> = strbuf("")
+DECL nl_tb : buf<> = strbuf("")
+DECL nl_eb : buf<> = strbuf("")
+
+DECL nl_fail : int<64> = 0
+DECL nl_flown : int<64> = 0
+DECL nl_inloop : int<64> = 0
+DECL nl_lo_off : int<64> = 0
+DECL nl_tmpn : int<64> = 0
+DECL nl_digits : buf<192, int<64>> = null
+DECL nl_wsav : int<64> = 0
+DECL nl_numok : int<64> = 0
+DECL nl_numv : int<64> = 0
+
+# ---------------- primitives ----------------
+FUNC nl_app(c : int<64>) {
+    nl_out[len(nl_out)] = c
+}
+FUNC nl_apps(s : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < len(s) {
+        nl_out[len(nl_out)] = s[i]
+        i = i + 1
+    }
+}
+FUNC nl_appdigits(v : int<64>) {
+    DECL x : int<64> = v
+    IF x < 0 {
+        nl_app(45)
+        x = 0 - x
+    }
+    DECL nd : int<64> = 0
+    IF x == 0 {
+        nl_app(48)
+        RETURN 0
+    }
+    WHILE x > 0 {
+        nl_digits[nd] = x % 10
+        x = x //// 10
+        nd = nd + 1
+    }
+    WHILE nd > 0 {
+        nl_app(48 + nl_digits[nd - 1])
+        nd = nd - 1
+    }
+    RETURN 0
+}
+FUNC nl_nl() {
+    nl_app(10)
+}
+FUNC nl_tab() {
+    nl_app(32)
+    nl_app(32)
+    nl_app(32)
+    nl_app(32)
+}
+
+# ---------------- cursor ----------------
+FUNC nl_skipws() {
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        IF nl_cp >= nl_ce {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = nl_low[nl_cp]
+            IF c == 32 || c == 9 {
+                nl_cp = nl_cp + 1
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+}
+FUNC nl_iswc(c : int<64>) : int<64> {
+    IF c >= 97 && c <= 122 {
+        RETURN 1
+    }
+    IF c >= 48 && c <= 57 {
+        RETURN 1
+    }
+    IF c == 95 {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+# read word into nl_q; returns length (0 = none)
+FUNC nl_word() : int<64> {
+    nl_skipws()
+    nl_q = strbuf("")
+    WHILE nl_cp < nl_ce && nl_iswc(nl_low[nl_cp]) == 1 {
+        nl_q[len(nl_q)] = nl_low[nl_cp]
+        nl_cp = nl_cp + 1
+    }
+    nl_qs = 0
+    nl_ql = len(nl_q)
+    RETURN nl_ql
+}
+
+FUNC nl_mark() {
+    nl_skipws()
+    nl_wsav = nl_cp
+}
+FUNC nl_orig_slice() {                        # append orig[wsav..wsav+ql) to nl_atom
+    DECL j : int<64> = 0
+    WHILE j < nl_ql {
+        nl_atom[len(nl_atom)] = nl_orig[nl_wsav + j]
+        j = j + 1
+    }
+}
+
+FUNC nl_try(kw : buf<>) : int<64> {           # consume keyword on match
+    DECL sav : int<64> = nl_cp
+    DECL l : int<64> = nl_word()
+    IF l != len(kw) {
+        nl_cp = sav
+        RETURN 0
+    }
+    nl_qs = 0
+    nl_ql = l
+    DECL j : int<64> = 0
+    WHILE j < l {
+        IF nl_q[j] != kw[j] {
+            nl_cp = sav
+            RETURN 0
+        }
+        j = j + 1
+    }
+    RETURN 1
+}
+
+FUNC nl_number() : int<64> {
+    nl_skipws()
+    nl_numok = 0
+    nl_numv = 0
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        IF nl_cp >= nl_ce {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = nl_low[nl_cp]
+            IF c >= 48 && c <= 57 {
+                nl_numv = nl_numv * 10 + (c - 48)
+                nl_numok = 1
+                nl_cp = nl_cp + 1
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+    RETURN nl_numv
+}
+
+FUNC nl_expect(c : int<64>) : int<64> {
+    nl_skipws()
+    IF nl_cp < nl_ce && nl_low[nl_cp] == c {
+        nl_cp = nl_cp + 1
+        RETURN 1
+    }
+    RETURN 0
+}
+
+# ---------------- expression emitter ----------------
+FUNC nl_primary() : int<64> {
+    nl_skipws()
+    IF nl_cp >= nl_ce {
+        RETURN 0
+    }
+    DECL c : int<64> = nl_low[nl_cp]
+    nl_atom = strbuf("")
+    IF c >= 48 && c <= 57 {
+        DECL sav : int<64> = nl_cp
+        nl_number()
+        DECL j : int<64> = sav
+        WHILE j < nl_cp {
+            nl_atom[len(nl_atom)] = nl_low[j]
+            j = j + 1
+        }
+        RETURN 1
+    }
+    IF nl_iswc(c) == 1 {
+        nl_mark()
+        DECL l2 : int<64> = nl_word()
+        IF l2 == 0 {
+            RETURN 0
+        }
+        IF nl_inloop == 1 && nl_ql == 1 && (nl_q[0] == 105 || nl_q[0] == 106 || nl_q[0] == 107) {
+            IF nl_lo_off == 0 {
+                nl_atom[len(nl_atom)] = 36
+                nl_orig_slice()
+            }
+            ELSE {
+                # FLOW var starts at 0; NL semantics start at LO -> offset
+                nl_atom[len(nl_atom)] = 40
+                nl_atom[len(nl_atom)] = 36
+                nl_orig_slice()
+                nl_atom[len(nl_atom)] = 32
+                nl_atom[len(nl_atom)] = 43
+                nl_atom[len(nl_atom)] = 32
+                DECL oo : int<64> = nl_lo_off
+                DECL dd : buf<> = strbuf("")
+                WHILE oo > 0 {
+                    dd[len(dd)] = 48 + (oo % 10)
+                    oo = oo //// 10
+                }
+                WHILE len(dd) > 0 {
+                    nl_atom[len(nl_atom)] = dd[len(dd) - 1]
+                    dd[len(dd) - 1] = 32
+                    DECL bla : int<64> = len(dd)
+                    dd = slice(dd, 0, bla - 1)
+                }
+                nl_atom[len(nl_atom)] = 41
+            }
+            RETURN 1
+        }
+        nl_orig_slice()
+        RETURN 1
+    }
+    RETURN 0
+}
+
+FUNC nl_postfix() : int<64> {
+    IF nl_primary() == 0 {
+        RETURN 0
+    }
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        DECL sav : int<64> = nl_cp
+        DECL l : int<64> = nl_word()
+        IF l > 0 {
+            nl_qs = 0
+            DECL id : int<64> = nl_lookup()
+            IF id == 6005 || id == 6006 {
+                DECL powb : int<64> = 2
+                IF id == 6006 {
+                    powb = 3
+                }
+                # nl_atom = "(" + atom + " ** " + d + ")"
+                DECL tmp : buf<> = strbuf("")
+                tmp[len(tmp)] = 40
+                DECL j : int<64> = 0
+                WHILE j < len(nl_atom) {
+                    tmp[len(tmp)] = nl_atom[j]
+                    j = j + 1
+                }
+                tmp[len(tmp)] = 32
+                tmp[len(tmp)] = 42
+                tmp[len(tmp)] = 42
+                tmp[len(tmp)] = 32
+                tmp[len(tmp)] = 48 + powb
+                tmp[len(tmp)] = 41
+                nl_atom = tmp
+            }
+            ELSE {
+                nl_cp = sav
+                done = 1
+            }
+        }
+        ELSE {
+            done = 1
+        }
+    }
+    RETURN 1
+}
+
+# tight level: times, modulo, divided by
+FUNC nl_term() : int<64> {
+    nl_tb = strbuf("")
+    nl_tb[len(nl_tb)] = 40
+    IF nl_postfix() == 0 {
+        RETURN 0
+    }
+    DECL j : int<64> = 0
+    WHILE j < len(nl_atom) {
+        nl_tb[len(nl_tb)] = nl_atom[j]
+        j = j + 1
+    }
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        DECL sav : int<64> = nl_cp
+        DECL l : int<64> = nl_word()
+        IF l > 0 {
+            nl_qs = 0
+            DECL id : int<64> = nl_lookup()
+            DECL opc : int<64> = 0
+            IF id == 6002 {
+                opc = 42
+            }
+            IF id == 6003 {
+                opc = 37
+            }
+            IF id == 6004 {
+                # divided by -> ////
+                IF nl_try(strbuf("by")) == 0 {
+                    opc = 0 - 1
+                }
+                ELSE {
+                    opc = 47
+                }
+            }
+            IF opc > 0 {
+                nl_tb[len(nl_tb)] = 32
+                IF opc == 47 {
+                    nl_tb[len(nl_tb)] = 47
+                    nl_tb[len(nl_tb)] = 47
+                    nl_tb[len(nl_tb)] = 47
+                    nl_tb[len(nl_tb)] = 47
+                }
+                ELSE {
+                    nl_tb[len(nl_tb)] = opc
+                }
+                nl_tb[len(nl_tb)] = 32
+                IF nl_postfix() == 0 {
+                    RETURN 0
+                }
+                j = 0
+                WHILE j < len(nl_atom) {
+                    nl_tb[len(nl_tb)] = nl_atom[j]
+                    j = j + 1
+                }
+            }
+            ELSE {
+                nl_cp = sav
+                done = 1
+            }
+        }
+        ELSE {
+            done = 1
+        }
+    }
+    nl_tb[len(nl_tb)] = 41
+    RETURN 1
+}
+
+# loose level: plus, minus
+FUNC nl_expr() : int<64> {
+    nl_eb = strbuf("")
+    nl_eb[len(nl_eb)] = 40
+    IF nl_term() == 0 {
+        RETURN 0
+    }
+    DECL j : int<64> = 0
+    WHILE j < len(nl_tb) {
+        nl_eb[len(nl_eb)] = nl_tb[j]
+        j = j + 1
+    }
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        DECL sav : int<64> = nl_cp
+        DECL l : int<64> = nl_word()
+        IF l > 0 {
+            nl_qs = 0
+            DECL id : int<64> = nl_lookup()
+            DECL opc : int<64> = 0
+            IF id == 6000 {
+                opc = 43
+            }
+            IF id == 6001 {
+                opc = 45
+            }
+            IF opc > 0 {
+                nl_eb[len(nl_eb)] = 32
+                nl_eb[len(nl_eb)] = opc
+                nl_eb[len(nl_eb)] = 32
+                IF nl_term() == 0 {
+                    RETURN 0
+                }
+                j = 0
+                WHILE j < len(nl_tb) {
+                    nl_eb[len(nl_eb)] = nl_tb[j]
+                    j = j + 1
+                }
+            }
+            ELSE {
+                nl_cp = sav
+                done = 1
+            }
+        }
+        ELSE {
+            done = 1
+        }
+    }
+    nl_eb[len(nl_eb)] = 41
+    RETURN 1
+}
+
+FUNC nl_appexpr() {
+    DECL j : int<64> = 0
+    WHILE j < len(nl_eb) {
+        nl_app(nl_eb[j])
+        j = j + 1
+    }
+}
+
+# ---------------- statement bodies (loops/threads/top level) ----------------
+# BODY forms: "set ...", "add ...", "print ..."
+DECL nl_body_ok : int<64> = 0
+DECL nl_indent_on : int<64> = 1
+FUNC nl_maybe_tab() {
+    IF nl_indent_on == 1 {
+        nl_tab()
+    }
+}
+
+FUNC nl_body_set() {                          # "set" already dispatched
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    nl_maybe_tab()
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    IF nl_expect(91) == 1 {
+        nl_app(91)
+        IF nl_expr() == 0 {
+            RETURN 0
+        }
+        nl_appexpr()
+        IF nl_expect(93) == 0 {
+            RETURN 0
+        }
+        nl_app(93)
+    }
+    IF nl_try(strbuf("to")) == 0 {
+        RETURN 0
+    }
+    nl_apps(strbuf(" = "))
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    nl_appexpr()
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_body_add() {                          # "add" EXPR "to" NAME
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("to")) == 0 {
+        RETURN 0
+    }
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    nl_maybe_tab()
+    DECL j : int<64> = 0
+    WHILE j < nl_ql {
+        nl_app(nl_orig[nl_wsav + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" = "))
+    j = 0
+    WHILE j < nl_ql {
+        nl_app(nl_orig[nl_wsav + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" + "))
+    nl_appexpr()
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_body_print() {                        # "print" EXPR
+    nl_maybe_tab()
+    nl_apps(strbuf("YIELD "))
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    nl_appexpr()
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_body() : int<64> {                    # dispatch body verb
+    IF nl_try(strbuf("set")) == 1 {
+        RETURN nl_body_set()
+    }
+    IF nl_try(strbuf("add")) == 1 {
+        RETURN nl_body_add()
+    }
+    IF nl_try(strbuf("print")) == 1 {
+        RETURN nl_body_print()
+    }
+    RETURN 0
+}
+
+# ---------------- sentence rules (see header) ----------------
+FUNC nl_r_declare() : int<64> {               # after "declare"
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    IF nl_try(strbuf("as")) == 0 {
+        RETURN 0
+    }
+    # optional N-bit
+    DECL bits : int<64> = 64
+    DECL sav : int<64> = nl_cp
+    DECL v : int<64> = nl_number()
+    IF nl_numok == 1 && (v == 8 || v == 16 || v == 32 || v == 64 || v == 128 || v == 256) {
+        IF nl_expect(45) == 1 && nl_try(strbuf("bit")) == 1 {
+            bits = v
+        }
+        ELSE {
+            nl_cp = sav
+        }
+    }
+    ELSE {
+        nl_cp = sav
+    }
+    nl_mark()
+    DECL tl : int<64> = nl_word()
+    IF tl == 0 {
+        RETURN 0
+    }
+    nl_qs = 0
+    DECL tid : int<64> = nl_lookup()
+    IF tid < 0 {
+        RETURN 0
+    }
+    IF tid == 1000 {
+        tid = 1000 + bits
+    }
+    IF tid == 1064 || tid == 2001 {
+        nl_try(strbuf("number"))
+    }
+    # expect "equals"
+    IF nl_try(strbuf("equals")) == 0 {
+        RETURN 0
+    }
+    # text type: quoted literal
+    nl_apps(strbuf("DECL "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" : "))
+    IF tid >= 1000 && tid < 2000 {
+        nl_apps(strbuf("int<"))
+        nl_appdigits(tid - 1000)
+        nl_apps(strbuf(">"))
+    }
+    ELSE {
+        IF tid == 2001 || tid == 2002 {
+            nl_apps(strbuf("float<"))
+            IF tid == 2002 {
+                nl_appdigits(32)
+            }
+            ELSE {
+                nl_appdigits(bits)
+            }
+            nl_apps(strbuf(">"))
+        }
+        ELSE {
+            IF tid == 3001 {
+                nl_apps(strbuf("str<utf8>"))
+            }
+            ELSE {
+                nl_apps(strbuf("bool"))
+            }
+        }
+    }
+    nl_apps(strbuf(" = "))
+    # value
+    nl_skipws()
+    IF nl_cp < nl_ce && nl_low[nl_cp] == 34 {
+        # quoted literal, copy verbatim from orig
+        nl_cp = nl_cp + 1
+        nl_app(34)
+        DECL run : int<64> = 1
+        WHILE nl_cp < nl_ce && run == 1 {
+            DECL c : int<64> = nl_orig[nl_cp]
+            IF c == 34 {
+                run = 0
+            }
+            ELSE {
+                nl_app(c)
+                nl_cp = nl_cp + 1
+            }
+        }
+        IF nl_cp < nl_ce {
+            nl_cp = nl_cp + 1
+            nl_app(34)
+        }
+    }
+    ELSE {
+        IF tid >= 4000 {
+            # boolean words true/false pass through as identifiers
+            nl_skipws()
+            DECL w : int<64> = nl_word()
+            IF w == 0 {
+                RETURN 0
+            }
+            j = 0
+            WHILE j < nl_ql {
+                nl_app(nl_q[j])
+                j = j + 1
+            }
+        }
+        ELSE {
+            IF nl_expr() == 0 {
+                RETURN 0
+            }
+            nl_appexpr()
+        }
+    }
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_r_say() : int<64> {                   # say "text"
+    nl_skipws()
+    nl_apps(strbuf("YIELD "))
+    IF nl_cp < nl_ce && nl_low[nl_cp] == 34 {
+        nl_cp = nl_cp + 1
+        nl_app(34)
+        DECL run : int<64> = 1
+        WHILE nl_cp < nl_ce && run == 1 {
+            DECL c : int<64> = nl_orig[nl_cp]
+            IF c == 34 {
+                run = 0
+            }
+            ELSE {
+                nl_app(c)
+                nl_cp = nl_cp + 1
+            }
+        }
+        IF nl_cp < nl_ce {
+            nl_cp = nl_cp + 1
+            nl_app(34)
+        }
+        nl_nl()
+        RETURN 1
+    }
+    # say EXPR also allowed
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    nl_appexpr()
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_r_for() : int<64> {                   # for each i from A to B, BODY
+    IF nl_try(strbuf("each")) == 0 {
+        RETURN 0
+    }
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l != 1 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("from")) == 0 {
+        RETURN 0
+    }
+    DECL a : int<64> = nl_number()
+    IF nl_numok == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("to")) == 0 {
+        RETURN 0
+    }
+    DECL b : int<64> = nl_number()
+    IF nl_numok == 0 {
+        RETURN 0
+    }
+    nl_expect(44)
+    nl_apps(strbuf("FLOW nl_loop_"))
+    nl_flown = nl_flown + 1
+    nl_appdigits(nl_flown)
+    nl_apps(strbuf(" ...[0.."))
+    nl_appdigits(b - a)
+    nl_apps(strbuf("] {"))
+    nl_nl()
+    nl_inloop = 1
+    nl_lo_off = a
+    DECL ok : int<64> = nl_body()
+    nl_lo_off = 0
+    nl_inloop = 0
+    nl_apps(strbuf("}"))
+    nl_nl()
+    RETURN ok
+}
+
+FUNC nl_r_while() : int<64> {                 # while NAME less|greater than N, BODY
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    DECL sav : int<64> = nl_cp
+    DECL wl : int<64> = nl_word()
+    nl_qs = 0
+    nl_ql = wl
+    DECL id : int<64> = nl_lookup()
+    IF id != 6007 && id != 6008 {
+        RETURN 0
+    }
+    nl_try(strbuf("than"))
+    DECL n : int<64> = nl_number()
+    IF nl_numok == 0 {
+        RETURN 0
+    }
+    nl_expect(44)
+    nl_apps(strbuf("WHILE "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    IF id == 6007 {
+        nl_apps(strbuf(" < "))
+    }
+    ELSE {
+        nl_apps(strbuf(" > "))
+    }
+    nl_appdigits(n)
+    nl_apps(strbuf(" {"))
+    nl_nl()
+    DECL ok : int<64> = nl_body()
+    nl_apps(strbuf("}"))
+    nl_nl()
+    RETURN ok
+}
+
+FUNC nl_r_parallel() : int<64> {              # parallel N threads BODY
+    DECL n : int<64> = nl_number()
+    IF nl_numok == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("threads")) == 0 {
+        RETURN 0
+    }
+    nl_expect(44)
+    nl_apps(strbuf("THREAD "))
+    nl_appdigits(n)
+    nl_apps(strbuf(" {"))
+    nl_nl()
+    DECL ok : int<64> = nl_body()
+    nl_apps(strbuf("}"))
+    nl_nl()
+    RETURN ok
+}
+
+FUNC nl_r_async() : int<64> {                 # create async task NAME with state integer
+    IF nl_try(strbuf("async")) == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("task")) == 0 {
+        RETURN 0
+    }
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    IF nl_try(strbuf("with")) == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("state")) == 0 {
+        RETURN 0
+    }
+    DECL tl : int<64> = nl_word()
+    IF tl == 0 {
+        RETURN 0
+    }
+    nl_qs = 0
+    nl_ql = tl
+    IF nl_lookup() != 1000 && nl_lookup() != 1064 {
+        RETURN 0
+    }
+    nl_apps(strbuf("ASYNC FUNC "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    nl_apps(strbuf("(state : int<64>) : int<64> {"))
+    nl_nl()
+    nl_tab()
+    nl_apps(strbuf("AWAIT state"))
+    nl_nl()
+    nl_apps(strbuf("}"))
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_r_function() : int<64> {              # function NAME taking P returning integer that returns EXPR
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    IF nl_try(strbuf("taking")) == 0 {
+        RETURN 0
+    }
+    nl_mark()
+    DECL pl : int<64> = nl_word()
+    IF pl == 0 {
+        RETURN 0
+    }
+    DECL ps : int<64> = nl_wsav
+    DECL pln : int<64> = nl_ql
+    IF nl_try(strbuf("returning")) == 0 {
+        RETURN 0
+    }
+    DECL tl : int<64> = nl_word()
+    IF tl == 0 {
+        RETURN 0
+    }
+    nl_qs = 0
+    nl_ql = tl
+    DECL tid : int<64> = nl_lookup()
+    IF tid < 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("that")) == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("returns")) == 0 {
+        RETURN 0
+    }
+    nl_inloop = 1                            # param name is a plain ident
+    nl_inloop = 0
+    nl_apps(strbuf("FUNC "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    nl_apps(strbuf("("))
+    j = 0
+    WHILE j < pln {
+        nl_app(nl_orig[ps + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" : int<64>) : int<64> {"))
+    nl_nl()
+    nl_tab()
+    nl_apps(strbuf("RETURN "))
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    nl_appexpr()
+    nl_nl()
+    nl_apps(strbuf("}"))
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_r_call() : int<64> {                  # call NAME with EXPR and print
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    IF nl_try(strbuf("with")) == 0 {
+        RETURN 0
+    }
+    IF nl_expr() == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("and")) == 1 {
+        IF nl_try(strbuf("print")) == 0 {
+            RETURN 0
+        }
+    }
+    nl_apps(strbuf("DECL nl_temp_"))
+    nl_tmpn = nl_tmpn + 1
+    nl_appdigits(nl_tmpn)
+    nl_apps(strbuf(" : int<64> = "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    nl_app(40)
+    nl_appexpr()
+    nl_app(41)
+    nl_nl()
+    nl_apps(strbuf("YIELD nl_temp_"))
+    nl_appdigits(nl_tmpn)
+    nl_nl()
+    RETURN 1
+}
+
+FUNC nl_r_define() : int<64> {                # define NAME as U1 times|over U2 with units
+    nl_mark()
+    DECL l : int<64> = nl_word()
+    IF l == 0 {
+        RETURN 0
+    }
+    DECL ns : int<64> = nl_wsav
+    DECL nln : int<64> = nl_ql
+    IF nl_try(strbuf("as")) == 0 {
+        RETURN 0
+    }
+    nl_dcl_add(ns, nln)
+    nl_mark()
+    DECL u1l : int<64> = nl_word()
+    IF u1l == 0 {
+        RETURN 0
+    }
+    DECL u1s : int<64> = nl_wsav
+    DECL u1n : int<64> = nl_ql
+    nl_qs = 0
+    DECL u1 : int<64> = nl_unit_find()
+    IF u1 < 0 {
+        RETURN 0
+    }
+    DECL opid : int<64> = 0                   # 1 times, 2 over
+    IF nl_try(strbuf("times")) == 1 {
+        opid = 1
+    }
+    ELSE {
+        IF nl_try(strbuf("over")) == 1 {
+            opid = 2
+        }
+        ELSE {
+            RETURN 0
+        }
+    }
+    nl_mark()
+    DECL u2l : int<64> = nl_word()
+    IF u2l == 0 {
+        RETURN 0
+    }
+    DECL u2s : int<64> = nl_wsav
+    DECL u2n : int<64> = nl_ql
+    nl_qs = 0
+    DECL u2 : int<64> = nl_unit_find()
+    IF u2 < 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("with")) == 0 {
+        RETURN 0
+    }
+    IF nl_try(strbuf("units")) == 0 {
+        RETURN 0
+    }
+    DECL um : int<64> = 0
+    DECL ul : int<64> = 0
+    DECL ut : int<64> = 0
+    IF opid == 1 {
+        um = nl_um[u1] + nl_um[u2]
+        ul = nl_ul[u1] + nl_ul[u2]
+        ut = nl_ut[u1] + nl_ut[u2]
+    }
+    ELSE {
+        um = nl_um[u1] - nl_um[u2]
+        ul = nl_ul[u1] - nl_ul[u2]
+        ut = nl_ut[u1] - nl_ut[u2]
+    }
+    nl_emit_auto_decl(u1s, u1n, nl_um[u1], nl_ul[u1], nl_ut[u1])
+    nl_emit_auto_decl(u2s, u2n, nl_um[u2], nl_ul[u2], nl_ut[u2])
+    nl_apps(strbuf("DECL "))
+    DECL j : int<64> = 0
+    WHILE j < nln {
+        nl_app(nl_orig[ns + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" : unit<"))
+    nl_appdigits(um)
+    nl_apps(strbuf(", "))
+    nl_appdigits(ul)
+    nl_apps(strbuf(", "))
+    nl_appdigits(ut)
+    nl_apps(strbuf("> = "))
+    j = 0
+    WHILE j < u1n {
+        nl_app(nl_orig[u1s + j])
+        j = j + 1
+    }
+    IF opid == 1 {
+        nl_apps(strbuf(" * "))
+    }
+    ELSE {
+        nl_apps(strbuf(" //// "))
+    }
+    j = 0
+    WHILE j < u2n {
+        nl_app(nl_orig[u2s + j])
+        j = j + 1
+    }
+    nl_nl()
+    RETURN 1
+}
+
+
+# ---------------- declared-name table (define-rule auto-decl) ----------------
+DECL nl_dcl : buf<> = strbuf("")
+DECL nl_doff : buf<1024, int<64>> = null
+DECL nl_dlen : buf<1024, int<64>> = null
+DECL nl_nd : int<64> = 0
+
+FUNC nl_dcl_has(os : int<64>, ln : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nl_nd {
+        IF nl_dlen[i] == ln {
+            DECL j : int<64> = 0
+            DECL ok : int<64> = 1
+            WHILE j < ln && ok == 1 {
+                IF nl_dcl[nl_doff[i] + j] != nl_orig[os + j] {
+                    ok = 0
+                }
+                j = j + 1
+            }
+            IF ok == 1 {
+                RETURN 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+FUNC nl_dcl_add(os : int<64>, ln : int<64>) {
+    nl_doff[nl_nd] = len(nl_dcl)
+    nl_dlen[nl_nd] = ln
+    DECL j : int<64> = 0
+    WHILE j < ln {
+        nl_dcl[len(nl_dcl)] = nl_orig[os + j]
+        j = j + 1
+    }
+    nl_nd = nl_nd + 1
+}
+FUNC nl_emit_auto_decl(os : int<64>, ln : int<64>, m : int<64>, l : int<64>, t : int<64>) {
+    IF nl_dcl_has(os, ln) == 1 {
+        RETURN 0
+    }
+    DECL sav : buf<> = nl_out
+    nl_apps(strbuf("DECL "))
+    DECL j : int<64> = 0
+    WHILE j < ln {
+        nl_app(nl_orig[os + j])
+        j = j + 1
+    }
+    nl_apps(strbuf(" : unit<"))
+    nl_appdigits(m)
+    nl_apps(strbuf(", "))
+    nl_appdigits(l)
+    nl_apps(strbuf(", "))
+    nl_appdigits(t)
+    nl_apps(strbuf("> = 1"))
+    nl_nl()
+    nl_dcl_add(os, ln)
+    RETURN 0
+}
+
+# ---------------- dispatcher ----------------
+DECL nl_ok : int<64> = 0
+DECL nl_lines : int<64> = 0
+
+FUNC nl_sentence() : int<64> {                # one line -> code or 0
+    nl_skipws()
+    IF nl_cp >= nl_ce {
+        RETURN 1                            # blank line ok
+    }
+    IF nl_low[nl_cp] == 35 {
+        RETURN 1                            # comment passthrough skip
+    }
+    # dispatch on leading keyword
+    IF nl_try(strbuf("declare")) == 1 {
+        RETURN nl_r_declare()
+    }
+    IF nl_try(strbuf("say")) == 1 {
+        RETURN nl_r_say()
+    }
+    IF nl_try(strbuf("print")) == 1 {
+        nl_apps(strbuf("YIELD "))
+        DECL okp : int<64> = nl_expr()
+        IF okp == 1 {
+            nl_appexpr()
+            nl_nl()
+            RETURN 1
+        }
+        RETURN 0
+    }
+    IF nl_try(strbuf("set")) == 1 {
+        nl_indent_on = 0
+        DECL oks : int<64> = nl_body_set()
+        nl_indent_on = 1
+        RETURN oks
+    }
+    IF nl_try(strbuf("add")) == 1 {
+        nl_indent_on = 0
+        DECL oka : int<64> = nl_body_add()
+        nl_indent_on = 1
+        RETURN oka
+    }
+    IF nl_try(strbuf("for")) == 1 {
+        RETURN nl_r_for()
+    }
+    IF nl_try(strbuf("while")) == 1 {
+        RETURN nl_r_while()
+    }
+    IF nl_try(strbuf("parallel")) == 1 {
+        RETURN nl_r_parallel()
+    }
+    IF nl_try(strbuf("create")) == 1 {
+        RETURN nl_r_async()
+    }
+    IF nl_try(strbuf("function")) == 1 {
+        RETURN nl_r_function()
+    }
+    IF nl_try(strbuf("call")) == 1 {
+        RETURN nl_r_call()
+    }
+    IF nl_try(strbuf("define")) == 1 {
+        RETURN nl_r_define()
+    }
+    IF nl_try(strbuf("note")) == 1 {
+        nl_apps(strbuf("#"))
+        WHILE nl_cp < nl_ce {
+            nl_app(nl_orig[nl_cp])
+            nl_cp = nl_cp + 1
+        }
+        nl_nl()
+        RETURN 1
+    }
+    RETURN 0
+}
+
+

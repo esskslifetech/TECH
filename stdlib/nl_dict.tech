@@ -1,0 +1,155 @@
+# stdlib/nl_dict.tech — N1: dictionary for the natural-language frontend.
+#
+# Maps semantic tokens to TECH constructs. Used by nlp/nl_parse.tech.
+# Deterministic tables — a grammar, not a model (plan N2).
+#
+# Lookup model: packed word bytes + parallel id tables. All int ids:
+#
+#   type words (nl_type_id):     whole number->int<64>, decimal->float<64>,
+#                                text->str<utf8>, truth->bool
+#   unit words (nl_unit_*):      mass, length, time, acceleration, velocity,
+#                                momentum, force, energy (M,L,T exponents)
+#   operator words (nl_op_id):   plus, minus, times, modulo, divided,
+#                                squared, cubed, less, greater, equals
+#
+# Self-contained; all storage global.
+
+DECL nl_words : buf<> = strbuf("")
+DECL nl_woff : buf<2048, int<64>> = null     # 256 entries * 8 bytes
+DECL nl_wlen : buf<2048, int<64>> = null
+DECL nl_wid : buf<2048, int<64>> = null
+DECL nl_nw : int<64> = 0
+
+FUNC nl_def(word : buf<>, id : int<64>) {
+    nl_woff[nl_nw] = len(nl_words)
+    nl_wlen[nl_nw] = len(word)
+    DECL j : int<64> = 0
+    WHILE j < len(word) {
+        nl_words[len(nl_words)] = word[j]
+        j = j + 1
+    }
+    nl_wid[nl_nw] = id
+    nl_nw = nl_nw + 1
+}
+
+# nl_lookup(word bytes at nl_qs..nl_qs+nl_ql in caller-side buffer nl_q)
+DECL nl_q : buf<> = strbuf("")
+DECL nl_qs : int<64> = 0
+DECL nl_ql : int<64> = 0
+FUNC nl_lookup() : int<64> {                 # -> id or -1
+    DECL i : int<64> = 0
+    WHILE i < nl_nw {
+        IF nl_wlen[i] == nl_ql {
+            DECL j : int<64> = 0
+            DECL ok : int<64> = 1
+            WHILE j < nl_ql && ok == 1 {
+                IF nl_words[nl_woff[i] + j] != nl_q[nl_qs + j] {
+                    ok = 0
+                }
+                j = j + 1
+            }
+            IF ok == 1 {
+                RETURN nl_wid[i]
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+# word id ranges:
+#   types:   1 int bits-in-high-byte? encode: 1000+bits => int<bits>
+#            2001 float<64>, 2002 float<32>, 3001 str<utf8>, 4001 bool
+#   units:   5000 + unit-code (codes below)
+#   ops:     6000 plus, 6001 minus, 6002 times, 6003 modulo, 6004 divided,
+#            6005 squared, 6006 cubed, 6007 less-than, 6008 greater-than,
+#            6009 equals
+#   misc:    7000 "squared-of"? reserved
+
+DECL nl_init_done : int<64> = 0
+FUNC nl_dict_init() {
+    IF nl_init_done == 1 {
+        RETURN 0
+    }
+    nl_init_done = 1
+    # types: N-bit integer handled by rule ("64-bit" digits) — base words:
+    nl_def(strbuf("integer"), 1000)          # + bit width in rule
+    nl_def(strbuf("whole"), 1064)            # "whole number" -> int<64>
+    nl_def(strbuf("number"), 1064)
+    nl_def(strbuf("decimal"), 2001)
+    nl_def(strbuf("real"), 2001)
+    nl_def(strbuf("text"), 3001)
+    nl_def(strbuf("string"), 3001)
+    nl_def(strbuf("truth"), 4001)
+    nl_def(strbuf("boolean"), 4001)
+    # operators
+    nl_def(strbuf("plus"), 6000)
+    nl_def(strbuf("minus"), 6001)
+    nl_def(strbuf("times"), 6002)
+    nl_def(strbuf("modulo"), 6003)
+    nl_def(strbuf("divided"), 6004)
+    nl_def(strbuf("squared"), 6005)
+    nl_def(strbuf("cubed"), 6006)
+    nl_def(strbuf("less"), 6007)
+    nl_def(strbuf("greater"), 6008)
+    nl_def(strbuf("equals"), 6009)
+    RETURN 0
+}
+
+# ---- unit table (dimensional analysis words) ----
+DECL nl_unames : buf<> = strbuf("")
+DECL nl_uoff : buf<128, int<64>> = null
+DECL nl_ulen : buf<128, int<64>> = null
+DECL nl_um : buf<128, int<64>> = null
+DECL nl_ul : buf<128, int<64>> = null
+DECL nl_ut : buf<128, int<64>> = null
+DECL nl_nu : int<64> = 0
+
+FUNC nl_udef(word : buf<>, m : int<64>, l : int<64>, t : int<64>) {
+    nl_uoff[nl_nu] = len(nl_unames)
+    nl_ulen[nl_nu] = len(word)
+    DECL j : int<64> = 0
+    WHILE j < len(word) {
+        nl_unames[len(nl_unames)] = word[j]
+        j = j + 1
+    }
+    nl_um[nl_nu] = m
+    nl_ul[nl_nu] = l
+    nl_ut[nl_nu] = t
+    nl_nu = nl_nu + 1
+}
+
+FUNC nl_unit_init() {
+    nl_udef(strbuf("mass"), 1, 0, 0)
+    nl_udef(strbuf("length"), 0, 1, 0)
+    nl_udef(strbuf("distance"), 0, 1, 0)
+    nl_udef(strbuf("time"), 0, 0, 1)
+    nl_udef(strbuf("velocity"), 0, 1, 0 - 1)
+    nl_udef(strbuf("acceleration"), 0, 1, 0 - 2)
+    nl_udef(strbuf("momentum"), 1, 1, 0 - 1)
+    nl_udef(strbuf("force"), 1, 1, 0 - 2)
+    nl_udef(strbuf("energy"), 1, 2, 0 - 2)
+    nl_udef(strbuf("power"), 1, 2, 0 - 3)
+}
+
+# nl_unit_find() -> unit index or -1; query in nl_q/nl_qs/nl_ql
+FUNC nl_unit_find() : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nl_nu {
+        IF nl_ulen[i] == nl_ql {
+            DECL j : int<64> = 0
+            DECL ok : int<64> = 1
+            WHILE j < nl_ql && ok == 1 {
+                IF nl_unames[nl_uoff[i] + j] != nl_q[nl_qs + j] {
+                    ok = 0
+                }
+                j = j + 1
+            }
+            IF ok == 1 {
+                RETURN i
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}

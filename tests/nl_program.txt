@@ -1,0 +1,27 @@
+# TECH-Speak test program — every N2 form plus expressions
+declare x as 64-bit integer equals 42
+declare y as integer equals 8
+declare w as whole number equals 1000
+declare f as decimal equals 7
+declare b as truth equals true
+declare msg as text equals "TECH Speaks"
+declare total as 64-bit integer equals 0
+note values below are deterministic
+set x to x plus y
+add 2 to x
+print x
+say "TECH Speaks"
+print y squared plus 1
+for each i from 0 to 100, add i to total
+print total
+declare squares as 64-bit integer equals 0
+for each i from 1 to 5, add i squared to squares
+print squares
+while x greater than 40, add 0 minus 7 to x
+print x
+parallel 4 threads print 7
+function dbl taking v returning integer that returns v times 2
+call dbl with 21 and print
+create async task worker with state integer
+define force as mass times acceleration with units
+define momentum as force times time with units

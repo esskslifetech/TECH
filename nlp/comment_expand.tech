@@ -1,0 +1,111 @@
+# nlp/comment_expand.tech — N3: comment-to-code expansion.
+#
+# Usage: comment_expand <input.tech> <output.tech>
+#
+# Every full-line comment whose text parses as exactly one TECH-Speak
+# sentence is treated as a specification: the comment is preserved and the
+# generated skeleton code is inserted directly after it (plan N3 — the
+# developer fills details; nothing is removed). Comments that do not parse
+# pass through verbatim, followed by a `# TODO(nl):` marker when they look
+# like action sentences (start with a known verb).
+#
+# YIELDS: comments-expanded, comments-total.
+
+IMPORT stdlib/nl_dict
+IMPORT nlp/nl_engine
+
+DECL ce_in : str<utf8> = arg(0)
+DECL ce_out : str<utf8> = arg(1)
+DECL ce_src : buf<> = load(ce_in)
+DECL ce_total : int<64> = 0
+DECL ce_hits : int<64> = 0
+DECL ce_dst : buf<> = strbuf("")
+
+IF ce_src == null {
+    YIELD "comment_expand: cannot read input"
+}
+ELSE {
+    nl_dict_init()
+    nl_unit_init()
+    DECL i : int<64> = 0
+    DECL n : int<64> = len(ce_src)
+    WHILE i < n {
+        DECL ls : int<64> = i
+        WHILE i < n && ce_src[i] != 10 {
+            i = i + 1
+        }
+        DECL le : int<64> = i
+        # find first non-ws
+        DECL p : int<64> = ls
+        DECL found : int<64> = 0
+        WHILE found == 0 {
+            IF p >= le {
+                found = 1
+            }
+            ELSE {
+                IF ce_src[p] == 32 || ce_src[p] == 9 {
+                    p = p + 1
+                }
+                ELSE {
+                    found = 2
+                }
+            }
+        }
+        # copy the line verbatim first
+        DECL j : int<64> = ls
+        WHILE j < le {
+            ce_dst[len(ce_dst)] = ce_src[j]
+            j = j + 1
+        }
+        ce_dst[len(ce_dst)] = 10
+
+        IF found == 2 && ce_src[p] == 35 {
+            ce_total = ce_total + 1
+            # comment body into engine: lowercase copy + orig copy
+            nl_low = strbuf("")
+            nl_orig = strbuf("")
+            DECL q : int<64> = p + 1
+            WHILE q < le && (ce_src[q] == 32 || ce_src[q] == 9) {
+                q = q + 1
+            }
+            WHILE q < le {
+                DECL c : int<64> = ce_src[q]
+                nl_orig[len(nl_orig)] = c
+                IF c >= 65 && c <= 90 {
+                    c = c + 32
+                }
+                nl_low[len(nl_low)] = c
+                q = q + 1
+            }
+            nl_cp = 0
+            nl_ce = len(nl_low)
+            DECL before : int<64> = len(nl_out)
+            DECL ok : int<64> = 0
+            IF nl_ce > 0 {
+                ok = nl_sentence()
+            }
+            # complete consumption required for a spec match
+            nl_skipws()
+            IF ok == 1 && nl_cp >= nl_ce && len(nl_out) > before {
+                ce_hits = ce_hits + 1
+                DECL k : int<64> = before
+                WHILE k < len(nl_out) {
+                    ce_dst[len(ce_dst)] = nl_out[k]
+                    k = k + 1
+                }
+                # rollback engine output buffer
+                nl_out = slice(nl_out, 0, before)
+            }
+            ELSE {
+                # rollback partial emission
+                nl_out = slice(nl_out, 0, before)
+            }
+        }
+        i = i + 1
+    }
+    save(ce_out, ce_dst)
+    YIELD "comment_expand: comments:"
+    YIELD ce_total
+    YIELD "comment_expand: expanded:"
+    YIELD ce_hits
+}
