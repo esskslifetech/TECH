@@ -1,0 +1,33 @@
+# ============================================================================
+# unvm/substrates/select.tech — U3.10: cost-model substrate selection
+#
+# Implements the plan's automatic-mode rules over a UCG subgraph profile:
+#   stream/dataflow                      -> FPGA (3)
+#   geographically distributed intent    -> Distributed (4)
+#   control-heavy / branchy              -> CPU (1)
+#   regular data parallelism at scale    -> GPU (2)
+#   otherwise                            -> CPU (1)
+# Data movement is charged per U4: a GPU/FPGA placement gains only when
+# compute (elements x flops/element) outweighs transfer cost (~1000x words).
+# ============================================================================
+
+DECL g_ss_huge : int<64> = 16777216
+DECL g_ss_thr  : int<64> = 4096          # parallel scale where GPU wins
+
+# kind: 1 dense-map, 2 stencil, 3 reduce, 4 control
+FUNC ss_classify(kind : int<64>, elems : int<64>, ctrl : int<64>,
+                 stream : int<64>, nodes : int<64>) : int<64> {
+    IF nodes > 1 { RETURN 4 }
+    IF stream == 1 { RETURN 3 }
+    IF ctrl == 1 { RETURN 1 }
+    IF kind >= 1 && kind <= 3 {
+        IF elems >= g_ss_thr { RETURN 2 }
+        RETURN 1
+    }
+    RETURN 1
+}
+
+# tiny deliberate subgraph profiles used by the suite and the report
+FUNC ss_probe() : int<64> {
+    RETURN 0
+}

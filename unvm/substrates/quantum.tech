@@ -1,0 +1,187 @@
+# ============================================================================
+# unvm/substrates/quantum.tech — U3.2: statevector quantum substrate
+#
+# A genuine quantum execution substrate: full state-vector simulation for up
+# to 8 qubits (256 complex amplitudes), gates H X Z S Rz CNOT CZ, exact
+# probabilities plus seeded sampling (U7 reproducibility). The UCG lowers
+# quantum-natural subgraphs here; certificates compare against the closed-
+# form outcomes (Bell 1/2-1/2 with perfect parity, HZH = X, Grover p=1).
+# ============================================================================
+
+DECL g_q_nq : int<64> = 2
+DECL g_q_n  : int<64> = 4
+DECL g_q_re : buf<256, float<64>> = null
+DECL g_q_im : buf<256, float<64>> = null
+DECL g_q_rs : int<64> = 1469598103934665603
+
+FUNC q_seed(s : int<64>) {
+    g_q_rs = (s | 1) ^ 1469598103934665603
+}
+
+FUNC q_rand() : int<64> {
+    DECL x : int<64> = g_q_rs
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    g_q_rs = x
+    RETURN x
+}
+
+FUNC q_rf() : float<64> {
+    DECL r : int<64> = q_rand() & 4503599627370495
+    RETURN (r) / (4503599627370496)
+}
+
+FUNC q_init(nq : int<64>) {
+    g_q_nq = nq
+    g_q_n = 1 << nq
+    DECL i : int<64> = 0
+    WHILE i < g_q_n {
+        g_q_re[i] = 0.0
+        g_q_im[i] = 0.0
+        i = i + 1
+    }
+    g_q_re[0] = 1.0
+}
+
+FUNC q_bit(s : int<64>, q : int<64>) : int<64> {
+    RETURN (s //// (1 << q)) % 2
+}
+
+# H: (a, b) -> ((a+b)/sqrt2, (a-b)/sqrt2) on every (0,1) pair of qubit g
+DECL g_q_hc : float<64> = 0.7071067811865476
+
+FUNC q_h(g : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, g) == 0 {
+            DECL j : int<64> = s + (1 << g)
+            DECL ar : float<64> = g_q_re[s]
+            DECL ai : float<64> = g_q_im[s]
+            DECL br : float<64> = g_q_re[j]
+            DECL bi : float<64> = g_q_im[j]
+            g_q_re[s] = (ar + br) * g_q_hc
+            g_q_im[s] = (ai + bi) * g_q_hc
+            g_q_re[j] = (ar - br) * g_q_hc
+            g_q_im[j] = (ai - bi) * g_q_hc
+        }
+        s = s + 1
+    }
+}
+
+FUNC q_x(g : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, g) == 0 {
+            DECL j : int<64> = s + (1 << g)
+            DECL tr : float<64> = g_q_re[s]
+            g_q_re[s] = g_q_re[j]
+            g_q_re[j] = tr
+            DECL ti : float<64> = g_q_im[s]
+            g_q_im[s] = g_q_im[j]
+            g_q_im[j] = ti
+        }
+        s = s + 1
+    }
+}
+
+FUNC q_z(g : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, g) == 1 {
+            g_q_re[s] = 0.0 - g_q_re[s]
+            g_q_im[s] = 0.0 - g_q_im[s]
+        }
+        s = s + 1
+    }
+}
+
+# S: multiply amplitude by i wherever the qubit is 1
+FUNC q_s(g : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, g) == 1 {
+            DECL tr : float<64> = g_q_re[s]
+            g_q_re[s] = 0.0 - g_q_im[s]
+            g_q_im[s] = tr
+        }
+        s = s + 1
+    }
+}
+
+# Rz: bit0 -> e^{-i th/2}, bit1 -> e^{+i th/2}
+FUNC q_rz(g : int<64>, th : float<64>) {
+    DECL c : float<64> = cos(th / 2.0)
+    DECL s2 : float<64> = sin(th / 2.0)
+    DECL st : int<64> = 0
+    WHILE st < g_q_n {
+        IF q_bit(st, g) == 0 {
+            DECL ar : float<64> = g_q_re[st]
+            g_q_re[st] = ar * c + g_q_im[st] * s2
+            g_q_im[st] = g_q_im[st] * c - ar * s2
+        }
+        ELSE {
+            DECL br : float<64> = g_q_re[st]
+            g_q_re[st] = br * c - g_q_im[st] * s2
+            g_q_im[st] = g_q_im[st] * c + br * s2
+        }
+        st = st + 1
+    }
+}
+
+FUNC q_cnot(c : int<64>, tg : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, c) == 1 && q_bit(s, tg) == 0 {
+            DECL j : int<64> = s + (1 << tg)
+            DECL tr : float<64> = g_q_re[s]
+            g_q_re[s] = g_q_re[j]
+            g_q_re[j] = tr
+            DECL ti : float<64> = g_q_im[s]
+            g_q_im[s] = g_q_im[j]
+            g_q_im[j] = ti
+        }
+        s = s + 1
+    }
+}
+
+FUNC q_cz(c : int<64>, tg : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, c) == 1 && q_bit(s, tg) == 1 {
+            g_q_re[s] = 0.0 - g_q_re[s]
+            g_q_im[s] = 0.0 - g_q_im[s]
+        }
+        s = s + 1
+    }
+}
+
+# probability that qubit g reads 1
+FUNC q_prob(g : int<64>) : float<64> {
+    DECL p : float<64> = 0.0
+    DECL s : int<64> = 0
+    WHILE s < g_q_n {
+        IF q_bit(s, g) == 1 {
+            p = p + g_q_re[s] * g_q_re[s] + g_q_im[s] * g_q_im[s]
+        }
+        s = s + 1
+    }
+    RETURN p
+}
+
+# probability of basis state s
+FUNC q_pstate(s : int<64>) : float<64> {
+    RETURN g_q_re[s] * g_q_re[s] + g_q_im[s] * g_q_im[s]
+}
+
+# sample qubit g `shots` times (seeded); returns count of 1s
+FUNC q_measure(g : int<64>, shots : int<64>) : int<64> {
+    DECL p : float<64> = q_prob(g)
+    DECL cnt : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < shots {
+        IF q_rf() < p { cnt = cnt + 1 }
+        i = i + 1
+    }
+    RETURN cnt
+}

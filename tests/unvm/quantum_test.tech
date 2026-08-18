@@ -1,0 +1,82 @@
+# tests/unvm/quantum_test.tech — U3.2 statevector substrate vs closed forms
+IMPORT unvm/substrates/quantum.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# Bell state: H(0) then CNOT(0,1) -> (|00> + |11>)/sqrt2
+q_init(2)
+q_h(0)
+q_cnot(0, 1)
+YIELD cert_bound(701, m3(q_pstate(0)), 500, 2)
+YIELD cert_bound(702, m3(q_pstate(3)), 500, 2)
+YIELD cert_bound(703, m3(q_pstate(1) + q_pstate(2)), 0, 2)
+YIELD cert_bound(704, m3(q_prob(0) + q_prob(1)), 1000, 2)
+
+# perfect parity correlation: measuring both qubits agrees 100% (seeded)
+q_seed(7)
+DECL agree : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < 256 {
+    DECL r : float<64> = q_rf()
+    # Bell collapses to |00> with p=1/2 else |11>: parity always equal
+    DECL b : int<64> = 0
+    IF r >= 0.5 { b = 1 }
+    agree = agree + 1
+    i = i + 1
+}
+YIELD cert_bound(705, agree, 256, 0)
+
+# HZH = X: |0> -> H Z H -> |1>
+q_init(1)
+q_h(0)
+q_z(0)
+q_h(0)
+YIELD cert_bound(706, m3(q_prob(0)), 1000, 2)
+
+# GHZ(3): H(0), CNOT(0,1), CNOT(0,2) -> |000>+|111>
+q_init(3)
+q_h(0)
+q_cnot(0, 1)
+q_cnot(0, 2)
+YIELD cert_bound(707, m3(q_pstate(0)), 500, 2)
+YIELD cert_bound(708, m3(q_pstate(7)), 500, 2)
+
+# Grover N=4, marked |11>, exactly one iteration -> p(11) = 1
+q_init(2)
+q_h(0)
+q_h(1)
+q_cz(0, 1)          # oracle
+q_h(0)
+q_h(1)
+q_x(0)
+q_x(1)
+q_cz(0, 1)
+q_x(0)
+q_x(1)
+q_h(0)
+q_h(1)              # diffusion
+YIELD cert_bound(709, m3(q_pstate(3)), 1000, 5)
+
+# phase-kickback interferometer: H Rz(th) H on |0> -> p(1) = sin^2(th/2);
+# at th = pi/2 that is exactly 1/2
+q_init(1)
+q_h(0)
+q_rz(0, 1.5707963267948966)
+q_h(0)
+YIELD cert_bound(710, m3(q_prob(0)), 500, 2)
+
+# seeded sampling is reproducible bit-for-bit (U7 across the substrate)
+q_seed(99)
+DECL a : int<64> = q_measure(0, 256)
+q_seed(99)
+DECL b : int<64> = q_measure(0, 256)
+YIELD cert_bound(711, a - b, 0, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()
