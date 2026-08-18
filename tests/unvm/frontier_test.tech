@@ -1,0 +1,41 @@
+# tests/unvm/frontier_test.tech — D2.12: causal-set exploratory core
+IMPORT unvm/engines/frontier/causal_sets.tech
+IMPORT unvm/verification/certificates.tech
+
+cert_clear()
+
+# trivial poset: three events on the t axis -> 3 pairs, chain of 3
+g_cf_t[0] = 0.0
+g_cf_x[0] = 0.0
+g_cf_t[1] = 0.5
+g_cf_x[1] = 0.0
+g_cf_t[2] = 1.0
+g_cf_x[2] = 0.0
+YIELD cert_bound(1201, cf_pairs(3), 3, 0)
+YIELD cert_bound(1202, cf_longest(3), 3, 0)
+
+# spacelike-separated event 2: only the 0 -> 1 link survives
+# (rewrite ALL events: cf_longest mutates times with a processed sentinel)
+g_cf_t[0] = 0.0
+g_cf_x[0] = 0.0
+g_cf_t[1] = 0.5
+g_cf_x[1] = 0.0
+g_cf_t[2] = 0.1
+g_cf_x[2] = 0.9
+YIELD cert_bound(1203, cf_pairs(3), 1, 0)   # only 0->1 remains (t axis)
+YIELD cert_bound(1204, cf_longest(3), 2, 0)
+
+# seeded sprinkle is deterministic: same seed -> same pair count
+cf_seed(11)
+cf_sprinkle(16)
+DECL p1 : int<64> = cf_pairs(16)
+DECL l1 : int<64> = cf_longest(16)
+cf_seed(11)
+cf_sprinkle(16)
+DECL p2 : int<64> = cf_pairs(16)
+YIELD cert_bound(1205, p1 - p2, 0, 0)
+YIELD p1
+YIELD l1
+
+YIELD cert_fails()
+YIELD cert_verify()

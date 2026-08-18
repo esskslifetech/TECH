@@ -1,0 +1,114 @@
+# ============================================================================
+# unvm/engines/frontier/causal_sets.tech — D2.12 temporal engine (exploratory)
+#
+# FRONTIER-EXPLORATORY, formally specified toy core of the temporal engine:
+# causal-set combinatorics. N events are sprinkled into 2D Minkowski space
+# with the seeded RNG (U7 reproducible); event j is a causal descendant of i
+# iff it is timelike-separated (dt > |dx| and later). The engine counts
+# causal pairs and computes the longest causal chain by DP over the partial
+# order — the lattice quantities every causal-set estimator builds on.
+# ============================================================================
+
+DECL g_cf_n  : int<64> = 16
+DECL g_cf_t  : buf<32, float<64>> = null
+DECL g_cf_x  : buf<32, float<64>> = null
+DECL g_cf_rs : int<64> = 1469598103934665603
+
+FUNC cf_seed(s : int<64>) {
+    g_cf_rs = (s | 1) ^ 1469598103934665603
+}
+
+FUNC cf_rnd() : int<64> {
+    DECL x : int<64> = g_cf_rs
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    g_cf_rs = x
+    RETURN x
+}
+
+FUNC cf_rf() : float<64> {
+    DECL r : int<64> = cf_rnd() & 4503599627370495
+    RETURN (r) / (4503599627370496)
+}
+
+# sprinkle n events into the unit causal diamond
+FUNC cf_sprinkle(n : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < n {
+        g_cf_t[i] = cf_rf()
+        g_cf_x[i] = cf_rf() - 0.5
+        i = i + 1
+    }
+}
+
+DECL g_cf_link : buf<1024, int<64>> = null   # 32x32 reachability matrix
+
+# 1 when j is in i's causal future
+FUNC cf_precedes(i : int<64>, j : int<64>) : int<64> {
+    DECL dt : float<64> = g_cf_t[j] - g_cf_t[i]
+    DECL dx : float<64> = g_cf_x[j] - g_cf_x[i]
+    IF dx < 0.0 { dx = 0.0 - dx }
+    IF dt > dx { RETURN 1 }
+    RETURN 0
+}
+
+# count causal pairs, filling the link matrix
+FUNC cf_pairs(n : int<64>) : int<64> {
+    DECL cnt : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL j : int<64> = 0
+        WHILE j < n {
+            DECL p : int<64> = cf_precedes(i, j)
+            g_cf_link[i * 32 + j] = p
+            cnt = cnt + p
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN cnt
+}
+
+# longest causal chain length (events), DP over time-sorted stamps
+# longest causal chain length (events): DP in ascending time order
+DECL g_cf_dp : buf<32, int<64>> = null
+
+FUNC cf_longest(n : int<64>) : int<64> {
+    DECL best : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        g_cf_dp[i] = 1
+        i = i + 1
+    }
+    # each round: pick the unprocessed event with minimal t (t > 1.5 marks done)
+    DECL done : int<64> = 0
+    WHILE done < n {
+        DECL k : int<64> = 0 - 1
+        DECL kt : float<64> = 2.0
+        i = 0
+        WHILE i < n {
+            IF g_cf_t[i] < kt {
+                k = i
+                kt = g_cf_t[i]
+            }
+            i = i + 1
+        }
+        # extend every causal predecessor's chain into k; every predecessor
+        # precedes k (dt > |dx| => strictly earlier t), hence was processed
+        # in an earlier round, so no time comparison is needed here.
+        i = 0
+        WHILE i < n {
+            IF g_cf_link[i * 32 + k] == 1 {
+                IF g_cf_dp[i] + 1 > g_cf_dp[k] {
+                    g_cf_dp[k] = g_cf_dp[i] + 1
+                }
+            }
+            i = i + 1
+        }
+        IF g_cf_dp[k] > best { best = g_cf_dp[k] }
+        g_cf_t[k] = 2.0            # processed sentinel
+        done = done + 1
+    }
+    RETURN best
+}

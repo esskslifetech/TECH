@@ -163,9 +163,96 @@ test-cross: build
 package-help:
 	@echo "usage: ./techc package <src.tech> -o <binary>   # vm + embedded .tbc"
 
+# ============================ UNVM plan suites ============================
+
+test-ucg: build
+	./techc compile tests/unvm/ucg_test.tech -o build/ucg_test.tbc
+	bootstrap/stage0/vm build/ucg_test.tbc | tee build/out_ucg.txt
+	python3 tests/expect.py build/out_ucg.txt 18000 0 1 0 0 1 1 18000 2000 1 3 2 1
+	@echo "--- U1.3 lowering: generator emits .tech, real compiler runs it ---"
+	./techc link tests/unvm/emit_test.tech build/emit_test.tech
+	./techc compile build/emit_test.tech -o build/emit_test.tbc
+	bootstrap/stage0/vm build/emit_test.tbc | tee build/out_emit_gen.txt
+	./techc compile build/gen_emit.tech -o build/gen_emit.tbc
+	bootstrap/stage0/vm build/gen_emit.tbc | tee build/out_emit_run.txt
+	python3 tests/expect.py build/out_emit_gen.txt 55750000
+	python3 tests/expect.py build/out_emit_run.txt 55750000
+
+test-scientific: build
+	./techc compile tests/unvm/sci_test.tech -o build/sci_test.tbc
+	bootstrap/stage0/vm build/sci_test.tbc | tee build/out_sci.txt
+	python3 tests/expect.py build/out_sci.txt 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 0 1
+
+test-math: build
+	./techc compile tests/unvm/math_test.tech -o build/math_test.tbc
+	bootstrap/stage0/vm build/math_test.tbc | tee build/out_math.txt
+	python3 tests/expect.py build/out_math.txt 1 1 1 1 1 0 1
+
+test-signal: build
+	./techc compile tests/unvm/signal_test.tech -o build/signal_test.tbc
+	bootstrap/stage0/vm build/signal_test.tbc | tee build/out_signal.txt
+	python3 tests/expect.py build/out_signal.txt 1 1 1 1 1 1 0 1
+
+test-ai: build
+	./techc compile tests/unvm/ai_test.tech -o build/ai_test.tbc
+	bootstrap/stage0/vm build/ai_test.tbc | tee build/out_ai.txt
+	python3 tests/expect.py build/out_ai.txt 1 1 1 1 1 1 1 0 1
+
+test-chemical: build
+	./techc compile tests/unvm/chem_test.tech -o build/chem_test.tbc
+	bootstrap/stage0/vm build/chem_test.tbc | tee build/out_chem.txt
+	python3 tests/expect.py build/out_chem.txt 1 1 1 0 1
+
+test-physics: build
+	./techc compile tests/unvm/phys_test.tech -o build/phys_test.tbc
+	bootstrap/stage0/vm build/phys_test.tbc | tee build/out_phys.txt
+	python3 tests/expect.py build/out_phys.txt 1 1 1 1 1 1 0 1
+
+test-quantum: build
+	./techc compile tests/unvm/quantum_test.tech -o build/quantum_test.tbc
+	bootstrap/stage0/vm build/quantum_test.tbc | tee build/out_quantum.txt
+	python3 tests/expect.py build/out_quantum.txt 1 1 1 1 1 1 1 1 1 1 1 0 1
+
+test-engines: build
+	./techc compile tests/unvm/engines_test.tech -o build/engines_test.tbc
+	bootstrap/stage0/vm build/engines_test.tbc | tee build/out_engines.txt
+	python3 tests/expect.py build/out_engines.txt 1 1 1 1 1 1 1 1 1 0 1
+
+test-substrate: build
+	./techc compile tests/unvm/substrate_test.tech -o build/substrate_test.tbc
+	bootstrap/stage0/vm build/substrate_test.tbc | tee build/out_substrate.txt
+	python3 tests/expect.py build/out_substrate.txt 1 1 1 1 1 1 1 0 1
+
+test-cross-domain: build
+	./techc compile tests/unvm/crossdomain_test.tech -o build/crossdomain_test.tbc
+	bootstrap/stage0/vm build/crossdomain_test.tbc | tee build/out_xdom.txt
+	python3 tests/expect.py build/out_xdom.txt 1 1 1 1 0 1
+
+test-intent: build
+	./techc link tests/unvm/intent_test.tech build/intent_test.tech
+	./techc compile build/intent_test.tech -o build/intent_test.tbc
+	bootstrap/stage0/vm build/intent_test.tbc | tee build/out_intent.txt
+	python3 tests/expect.py build/out_intent.txt 1 1 1 1 1 1 1 1 0 1
+
+test-certificates: build
+	./techc compile tests/unvm/cert_test.tech -o build/cert_test.tbc
+	bootstrap/stage0/vm build/cert_test.tbc | tee build/out_cert.txt
+	python3 tests/expect.py build/out_cert.txt 1 1 1 1 0 1 1 0
+
+test-frontier: build
+	./techc compile tests/unvm/frontier_test.tech -o build/frontier_test.tbc
+	bootstrap/stage0/vm build/frontier_test.tbc | tee build/out_frontier.txt
+	python3 tests/expect.py build/out_frontier.txt 1 1 1 1 1 58 5 0 1
+
+test-unvm: build test-ucg test-scientific test-math test-signal test-ai \
+           test-chemical test-physics test-quantum test-engines \
+           test-substrate test-cross-domain test-intent test-certificates \
+           test-frontier
+	@echo "=== ALL UNVM PLAN SUITES GREEN ==="
+
 test-all: build test test-fs test-compress test-mcp test-pgo test-nl \
           test-parallel test-mempool test-gpu test-dist test-link \
-          kernel-test test-bootstrap
+          kernel-test test-bootstrap test-unvm
 	@echo "=== ALL EVOLUTION PLAN SUITES GREEN ==="
 
 clean:

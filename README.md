@@ -171,6 +171,28 @@ Every claim in this repository is checked by a deterministic target:
 - [EVOLUTION.md](docs/EVOLUTION.md) — Evolution plan: module map, status matrix, machine contracts
 - [BOOTSTRAP_EVOLUTION.md](docs/BOOTSTRAP_EVOLUTION.md) — C-elimination path and golden-seed chain
 
+## The UNVM Platform (executed 2026-08)
+
+On top of the evolution plane sits **UNVM** — the "new communication
+paradigm" plan: domain intent → Intent Engine → Universal Computation
+Graph (UCG) → domain engines → multi-substrate execution, with
+sha256-certified results. See **docs/UNVM.md** for the full status matrix.
+
+```
+make test-unvm      # 14 suites: UCG core + lowering, certificates,
+                    # scientific/math/signal/AI/chemical/physics/bio/
+                    # mech/robotics engines, quantum statevector substrate,
+                    # substrate selection, cross-domain, intent, frontier
+```
+
+| Layer | Entry points |
+|-------|--------------|
+| UCG (IR) | `unvm/ucg/core.tech`, `unvm/ucg/lower.tech` (UCG→TECH→CPU, bit-exact) |
+| Trust | `unvm/verification/certificates.tech` (hash-chained certs, tamper-proof) |
+| Domain engines | `unvm/engines/{scientific,math,signal,ai,chemical,physics,bio,mechanical,robotics,frontier}` |
+| Substrates | CPU/JIT (pre-existing), quantum statevector `unvm/substrates/quantum.tech`, GPU model, distributed, `select.tech` placement |
+| Intent layer | `unvm/intent/math_parse.tech` (LaTeX subset), `intent/thought_patterns.tech` |
+
 ## The Evolution Platform (executed 2026-08)
 
 The full Evolution Plan is implemented in pure `.tech` on top of this

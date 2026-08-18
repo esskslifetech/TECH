@@ -344,3 +344,24 @@ passes, the NL frontend) rely on them.
    crash — use `save()` checkpoints when debugging); strings print quoted;
    bare `print` goes to a separate unquoted buffer. Program arguments after
    the `.tbc` path are visible via `pargc`/`arg(i)`.
+9. **Bare `RETURN` compiles only as a function body's final statement.** A
+   valueless `RETURN` followed by further statements, or nested in
+   `IF`/`WHILE`, makes the compiler silently emit a 0-byte `.tbc`.
+   Valued `RETURN expr` is legal anywhere. (Discovered by prefix/line
+   bisection while linking the UNVM emit module.)
+10. **`str<>` values do not support byte indexing** (`s[i]` reads 0). All
+    byte-level string work (emitters, parsers) routes through `strbuf`
+    buffers, where indexing is byte-accurate.
+11. **Buffer builtins carry an explicit stride**:
+    `buf_load(b, idx, stride)`, `buf_load_f(b, idx, stride)`,
+    `buf_store(b, idx, stride, val)`, `buf_store_f(b, idx, stride, val)`.
+    Global typed buffers declared with `= null` auto-materialize; typed or
+    sized buffer LOCALS do not — locals are built with `strbuf("")`,
+    `load()`, or `data<>` fields. The legal int-bits -> double bridge is a
+    global `buf<N, int<64>>` written via `[]` and read with `buf_load_f`.
+12. **`\\` in string literals is an escape leader.** Source text meant for
+    LaTeX-style parsers must double it: `"\\frac{...}"`; a lone `\f`
+    degrades to the character `f`.
+13. **IMPORT of a missing file yields a silent 0-byte compile** (no
+    diagnostic emitted). Multi-level projects use `./techc link`
+    (flattening + dedupe + cycle detection) rather than nested IMPORTs.
