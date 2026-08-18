@@ -1,0 +1,135 @@
+# ============================================================================
+# unvm/ucg/optimize.tech — UCG optimization passes (plan Layer 3)
+#
+# Level 1 (domain-agnostic): constant folding on the graph (extends Pass-3
+# semantics to UCG nodes), common-subexpression merge, and dead-node
+# accounting. Level 2 lives with the engines (see dsp.conv_method and
+# linalg.la_mults counters). Every pass is semantics-preserving by
+# certificate: the optimized graph evaluates bit-identical to the original.
+# ============================================================================
+IMPORT unvm/ucg/core.tech
+
+DECL g_uo_map : buf<512, int<64>> = null   # cse canonical representative
+
+# ---- constant folding --------------------------------------------------------
+# Any arithmetic node whose inputs are all constant is replaced by a const
+# node carrying the folded value. rand (17) and bridge (16) are excluded:
+# rand is effectful (U1), bridge has contract meaning.
+FUNC uo_foldable_op(op : int<64>) : int<64> {
+    IF op >= 2 && op <= 15 { RETURN 1 }
+    RETURN 0
+}
+
+FUNC uo_fold() : int<64> {
+    DECL folds : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        IF uo_foldable_op(g_u_op[i]) == 1 {
+            DECL allc : int<64> = 1
+            DECL j : int<64> = 0
+            WHILE j < g_u_nin[i] {
+                IF g_u_op[g_u_es[g_u_in0[i] + j]] != 1 { allc = 0 }
+                j = j + 1
+            }
+            IF allc == 1 {
+                g_u_val[i] = ucg_eval1(i)
+                g_u_op[i] = 1
+                g_u_aux[i] = f64bits(g_u_val[i])
+                g_u_nin[i] = 0
+                folds = folds + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN folds
+}
+
+# ---- common subexpression elimination ---------------------------------------
+# O(n^2) signature match over (op, dom, ty, aux, nin, inputs). Winning
+# entries canonicalize to the earliest representative; g_uo_map records it.
+FUNC uo_sig_eq(a : int<64>, b : int<64>) : int<64> {
+    IF g_u_op[a] != g_u_op[b] { RETURN 0 }
+    IF g_u_dom[a] != g_u_dom[b] { RETURN 0 }
+    IF g_u_ty[a] != g_u_ty[b] { RETURN 0 }
+    IF g_u_aux[a] != g_u_aux[b] { RETURN 0 }
+    IF g_u_nin[a] != g_u_nin[b] { RETURN 0 }
+    DECL j : int<64> = 0
+    WHILE j < g_u_nin[a] {
+        DECL ea : int<64> = g_uo_map[g_u_es[g_u_in0[a] + j]]
+        DECL eb : int<64> = g_uo_map[g_u_es[g_u_in0[b] + j]]
+        IF ea != eb { RETURN 0 }
+        j = j + 1
+    }
+    RETURN 1
+}
+
+FUNC uo_cse() : int<64> {
+    DECL merges : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        g_uo_map[i] = i
+        i = i + 1
+    }
+    i = 0
+    WHILE i < g_u_nn {
+        IF g_uo_map[i] == i && g_u_op[i] != 0 {
+            DECL j : int<64> = 0
+            WHILE j < i {
+                IF g_uo_map[j] == j && g_u_op[j] != 0 {
+                    IF uo_sig_eq(j, i) == 1 {
+                        g_uo_map[i] = j
+                        g_u_op[i] = 0     # dead: merged into j
+                        merges = merges + 1
+                        j = i             # stop scanning
+                    }
+                }
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    # redirect edges through the canonical map
+    i = 0
+    WHILE i < g_u_ne {
+        g_u_es[i] = g_uo_map[g_u_es[i]]
+        i = i + 1
+    }
+    RETURN merges
+}
+
+# ---- dead nodes relative to a root ------------------------------------------
+DECL g_uo_live : buf<512, int<64>> = null
+
+FUNC uo_dead(root : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        g_uo_live[i] = 0
+        i = i + 1
+    }
+    # all ancestors of root are live; ids are topological (inputs < node),
+    # so a DESCENDING sweep with parent->input propagation suffices
+    g_uo_live[root] = 1
+    i = root
+    WHILE i >= 0 {
+        IF g_uo_live[i] == 1 {
+            DECL j : int<64> = 0
+            WHILE j < g_u_nin[i] {
+                g_uo_live[g_u_es[g_u_in0[i] + j]] = 1
+                j = j + 1
+            }
+        }
+        i = i - 1
+    }
+    DECL dead : int<64> = 0
+    i = 0
+    WHILE i <= root {
+        IF g_uo_live[i] == 0 { dead = dead + 1 }
+        i = i + 1
+    }
+    RETURN dead
+}
+
+# evaluation over canonical representatives (post-CSE)
+FUNC ucg_eval_cse(id : int<64>) : float<64> {
+    RETURN ucg_eval(g_uo_map[id])
+}

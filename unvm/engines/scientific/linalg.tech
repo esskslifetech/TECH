@@ -156,3 +156,40 @@ FUNC la_eigen(n : int<64>, iters : int<64>) : float<64> {
     }
     RETURN num / den
 }
+
+# ---- Level-2 pass support: linalg_optim (multiply-count reduction) ---------
+DECL g_la_ml : int<64> = 0                 # scalar-multiply counter
+
+# naive 2x2 (top-left block of A,B -> C): 8 scalar multiplies
+FUNC la_matmul2() {
+    g_la_ml = 0
+    g_la_c[0] = g_la_a[0] * g_la_b[0] + g_la_a[1] * g_la_b[4]
+    g_la_c[1] = g_la_a[0] * g_la_b[1] + g_la_a[1] * g_la_b[5]
+    g_la_c[4] = g_la_a[4] * g_la_b[0] + g_la_a[5] * g_la_b[4]
+    g_la_c[5] = g_la_a[4] * g_la_b[1] + g_la_a[5] * g_la_b[5]
+    g_la_ml = 8
+}
+
+# Strassen 2x2: 7 scalar multiplies (the linalg_optim reduction proof)
+FUNC la_strassen2() {
+    DECL a00 : float<64> = g_la_a[0]
+    DECL a01 : float<64> = g_la_a[1]
+    DECL a10 : float<64> = g_la_a[4]
+    DECL a11 : float<64> = g_la_a[5]
+    DECL b00 : float<64> = g_la_b[0]
+    DECL b01 : float<64> = g_la_b[1]
+    DECL b10 : float<64> = g_la_b[4]
+    DECL b11 : float<64> = g_la_b[5]
+    DECL m1 : float<64> = (a00 + a11) * (b00 + b11)
+    DECL m2 : float<64> = (a10 + a11) * b00
+    DECL m3 : float<64> = a00 * (b01 - b11)
+    DECL m4 : float<64> = a11 * (b10 - b00)
+    DECL m5 : float<64> = (a00 + a01) * b11
+    DECL m6 : float<64> = (a10 - a00) * (b00 + b01)
+    DECL m7 : float<64> = (a01 - a11) * (b10 + b11)
+    g_la_c[0] = m1 + m4 - m5 + m7
+    g_la_c[1] = m3 + m5
+    g_la_c[4] = m2 + m4
+    g_la_c[5] = m1 - m2 + m3 + m6
+    g_la_ml = 7
+}

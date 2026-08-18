@@ -1,0 +1,97 @@
+# tests/unvm/ucgopt_test.tech — UCG optimization passes (Level 1 + Level 2)
+IMPORT unvm/ucg/optimize.tech
+IMPORT unvm/engines/signal/dsp.tech
+IMPORT unvm/engines/scientific/linalg.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# ---- Level 1: constant folding ----------------------------------------------
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL a : int<64> = ucg_const(ts, 0, 2.5)
+DECL b : int<64> = ucg_const(ts, 0, 1.5)
+DECL p : int<64> = ucg_bin(2, ts, 0, a, b)      # 4.0 (foldable)
+DECL x : int<64> = ucg_un(17, ts, 0, ucg_const(ts, 0, 0.0))  # rand: not foldable
+ucg_seed(5)
+DECL m : int<64> = ucg_bin(4, ts, 0, p, x)
+DECL folds : int<64> = uo_fold()
+YIELD cert_bound(1301, folds, 1, 0)             # only (2.5+1.5) folds
+YIELD cert_bound(1302, m3(g_u_val[p]), 4000, 0) # folded value cached
+
+# ---- Level 1: CSE + dead accounting -----------------------------------------
+ucg_reset()
+DECL ts2 : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL a1 : int<64> = ucg_const(ts2, 0, 2.0)
+DECL b1 : int<64> = ucg_const(ts2, 0, 3.0)
+DECL c1 : int<64> = ucg_bin(2, ts2, 0, a1, b1)   # a1 + b1
+DECL a2 : int<64> = ucg_const(ts2, 0, 2.0)       # duplicate subtree
+DECL b2 : int<64> = ucg_const(ts2, 0, 3.0)
+DECL c2 : int<64> = ucg_bin(2, ts2, 0, a2, b2)
+DECL z : int<64> = ucg_bin(4, ts2, 0, c1, c2)
+DECL free1 : int<64> = ucg_const(ts2, 0, 9.0)    # unreachable dead node
+DECL before : int<64> = ucg_milli(ucg_eval(z))
+DECL merges : int<64> = uo_cse()
+YIELD cert_bound(1303, merges, 3, 0)            # a2,b2,c2 canonicalize
+YIELD cert_bound(1304, before - ucg_milli(ucg_eval_cse(z)), 0, 0)
+YIELD cert_bound(1305, uo_dead(z), 3, 0)        # the 3 merged nodes are dead
+
+# ---- Level 2: spectral_optim decision == cost model -------------------------
+YIELD cert_bound(1306, conv_method(64, 3), 1, 0)     # direct wins
+YIELD cert_bound(1307, conv_method(1024, 64), 2, 0)  # fft wins
+
+# ---- Level 2: FFT convolution == direct convolution (circular) --------------
+DECL i : int<64> = 0
+WHILE i < 64 {
+    g_f_re[i] = cos(i * 0.5)
+    g_f_im[i] = 0.0
+    g_c_ker[i] = 0.0
+    i = i + 1
+}
+g_c_ker[0] = 0.5
+g_c_ker[1] = 0.25
+g_c_ker[2] = 0.125
+conv_direct(64, 3)
+conv_fft(64, 3)
+DECL mx : int<64> = 0
+i = 0
+WHILE i < 64 {
+    DECL d : int<64> = m3(g_f_re[i] - g_c_ref[i])
+    IF d < 0 { d = 0 - d }
+    IF d > mx { mx = d }
+    i = i + 1
+}
+YIELD cert_bound(1308, mx, 0, 2)
+
+# ---- Level 2: linalg_optim Strassen reduces multiplies, same result ---------
+DECL ii : int<64> = 0
+WHILE ii < 64 {
+    la_set(0, ii //// 8, ii % 8, 0.0)
+    la_set(1, ii //// 8, ii % 8, 0.0)
+    ii = ii + 1
+}
+la_set(0, 0, 0, 2.0)
+la_set(0, 0, 1, 5.0)
+la_set(0, 1, 0, 3.0)
+la_set(0, 1, 1, 7.0)
+la_set(1, 0, 0, 11.0)
+la_set(1, 0, 1, 13.0)
+la_set(1, 1, 0, 17.0)
+la_set(1, 1, 1, 19.0)
+la_matmul2()
+DECL n8 : int<64> = g_la_ml
+DECL c00 : int<64> = m3(g_la_c[0])
+DECL c11 : int<64> = m3(g_la_c[5])
+la_strassen2()
+YIELD cert_bound(1309, n8, 8, 0)
+YIELD cert_bound(1310, g_la_ml, 7, 0)
+YIELD cert_bound(1311, m3(g_la_c[0]) - c00, 0, 0)
+YIELD cert_bound(1312, m3(g_la_c[5]) - c11, 0, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

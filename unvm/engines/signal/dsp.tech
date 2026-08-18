@@ -110,3 +110,92 @@ FUNC dsp_save_x2(n : int<64>) {
         t = t + 1
     }
 }
+
+# ---- Level-2 pass support: spectral_optim -----------------------------------
+# ifft via the conjugate trick: ifft(x) = conj(fft(conj(x))) / n
+FUNC dsp_conj(n : int<64>) {
+    DECL t : int<64> = 0
+    WHILE t < n {
+        g_f_im[t] = 0.0 - g_f_im[t]
+        t = t + 1
+    }
+}
+
+FUNC ifft_run(n : int<64>) {
+    dsp_conj(n)
+    fft_run(n)
+    dsp_conj(n)
+    DECL t : int<64> = 0
+    WHILE t < n {
+        g_f_re[t] = g_f_re[t] / n
+        g_f_im[t] = g_f_im[t] / n
+        t = t + 1
+    }
+}
+
+DECL g_c_ker : buf<256, float<64>> = null   # kernel (padded to n)
+DECL g_c_ref : buf<256, float<64>> = null   # direct-conv reference
+DECL g_c_x   : buf<256, float<64>> = null   # saved signal
+
+# direct circular convolution into g_c_ref
+FUNC conv_direct(n : int<64>, k : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL s : float<64> = 0.0
+        DECL j : int<64> = 0
+        WHILE j < k {
+            DECL idx : int<64> = (i + n - j) % n
+            s = s + g_f_re[idx] * g_c_ker[j]
+            j = j + 1
+        }
+        g_c_ref[i] = s
+        i = i + 1
+    }
+}
+
+# FFT-based circular convolution back into g_f_re (signal must be padded
+# to n with the kernel padded to n in g_c_ker)
+FUNC conv_fft(n : int<64>, k : int<64>) {
+    DECL t : int<64> = 0
+    WHILE t < n {
+        g_c_x[t] = g_f_re[t]
+        t = t + 1
+    }
+    fft_run(n)
+    # stash X in the reference buffer's complex halves? keep in-place path:
+    # multiply X by H computed on the fly via a second FFT on the kernel
+    # held in g_q_* (reference workspace, free here)
+    t = 0
+    WHILE t < n {
+        g_q_re[t] = g_f_re[t]
+        g_q_im[t] = g_f_im[t]
+        g_f_re[t] = g_c_ker[t]
+        g_f_im[t] = 0.0
+        t = t + 1
+    }
+    fft_run(n)
+    t = 0
+    WHILE t < n {
+        DECL ar : float<64> = g_q_re[t]
+        DECL ai : float<64> = g_q_im[t]
+        DECL br : float<64> = g_f_re[t]
+        DECL bi : float<64> = g_f_im[t]
+        g_f_re[t] = ar * br - ai * bi
+        g_f_im[t] = ar * bi + ai * br
+        t = t + 1
+    }
+    ifft_run(n)
+}
+
+# the Level-2 decision (spectral_optim): direct when n*k multiplies beat
+# 3 n log2 n; FFT beyond. Returns 1 = direct, 2 = fft.
+FUNC conv_method(n : int<64>, k : int<64>) : int<64> {
+    DECL lg : int<64> = 0
+    DECL p : int<64> = 1
+    WHILE p < n {
+        p = p * 2
+        lg = lg + 1
+    }
+    IF n * k <= 3 * n * lg { RETURN 1 }
+    RETURN 2
+}
