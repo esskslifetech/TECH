@@ -1,0 +1,145 @@
+# ============================================================================
+# unvm/verification/certificates.tech — Layer 0: V0.5 + cert-bound checks
+#
+# Every computation produces a certificate entry in a sha256 hash chain
+# (extends kernel/audit.tech's chain pattern to computational results):
+#   chain_n = sha256(chain_{n-1} || "|tag:measured:expect:tol:pass|")
+# cert_verify() replays the ring and recomputes the chain — any tampering
+# flips it to 0 (proven by the tamper test in tests/unvm/cert_test.tech).
+#
+# Deterministic by construction (U7): no time, no host randomness — the
+# same suite run always yields the same chain head, so the head doubles as
+# the reproducibility hash recorded in the Makefile expectations.
+# ============================================================================
+
+DECL g_ce_ring : buf<> = strbuf("")
+DECL g_ce_chain : buf<> = strbuf("")
+DECL g_ce_sha : buf<> = strbuf("")
+DECL g_ce_fails : int<64> = 0
+DECL g_ce_seq : int<64> = 0
+
+FUNC cert_put(v : int<64>) {
+    DECL digs : buf<24> = strbuf("")
+    DECL x : int<64> = v
+    IF x < 0 {
+        g_ce_ring[len(g_ce_ring)] = 45
+        x = 0 - x
+    }
+    IF x == 0 {
+        g_ce_ring[len(g_ce_ring)] = 48
+    }
+    ELSE {
+        DECL n : int<64> = 0
+        WHILE x > 0 {
+            digs[len(digs)] = 48 + (x % 10)
+            x = x //// 10
+            n = n + 1
+        }
+        WHILE n > 0 {
+            n = n - 1
+            g_ce_ring[len(g_ce_ring)] = digs[n]
+        }
+    }
+}
+
+FUNC cert_clear() {
+    g_ce_ring = strbuf("")
+    DECL z : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 32 {
+        z[len(z)] = 0
+        i = i + 1
+    }
+    g_ce_chain = z
+    g_ce_fails = 0
+    g_ce_seq = 0
+}
+
+# append one record to the ring and to the chain
+FUNC cert_log(tag : int<64>, meas : int<64>, expect : int<64>,
+              tol : int<64>, ok : int<64>) {
+    DECL before : int<64> = len(g_ce_ring)
+    g_ce_ring[len(g_ce_ring)] = 124    # '|'
+    cert_put(g_ce_seq)
+    g_ce_ring[len(g_ce_ring)] = 58     # ':'
+    cert_put(tag)
+    g_ce_ring[len(g_ce_ring)] = 58
+    cert_put(meas)
+    g_ce_ring[len(g_ce_ring)] = 58
+    cert_put(expect)
+    g_ce_ring[len(g_ce_ring)] = 58
+    cert_put(tol)
+    g_ce_ring[len(g_ce_ring)] = 58
+    cert_put(ok)
+    g_ce_ring[len(g_ce_ring)] = 124
+    g_ce_seq = g_ce_seq + 1
+    # chain = sha256(prev || new-record)
+    g_ce_sha = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 32 {
+        g_ce_sha[len(g_ce_sha)] = g_ce_chain[i]
+        i = i + 1
+    }
+    DECL j : int<64> = before
+    WHILE j < len(g_ce_ring) {
+        g_ce_sha[len(g_ce_sha)] = g_ce_ring[j]
+        j = j + 1
+    }
+    g_ce_chain = sha256(g_ce_sha)
+}
+
+# the workhorse: |measured - expect| <= tol (in milli/micro units), logged
+FUNC cert_bound(tag : int<64>, meas : int<64>, expect : int<64>,
+                tol : int<64>) : int<64> {
+    DECL d : int<64> = meas - expect
+    IF d < 0 { d = 0 - d }
+    DECL ok : int<64> = 0
+    IF d <= tol { ok = 1 }
+    cert_log(tag, meas, expect, tol, ok)
+    IF ok == 0 { g_ce_fails = g_ce_fails + 1 }
+    RETURN ok
+}
+
+# replay the ring and recompute the chain; 1 = intact, 0 = tampered
+FUNC cert_verify() : int<64> {
+    DECL chain : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 32 {
+        chain[len(chain)] = 0
+        i = i + 1
+    }
+    DECL pos : int<64> = 0
+    WHILE pos < len(g_ce_ring) {
+        # records are delimited by '|': skip the opening '|', take ..next '|'
+        DECL e : int<64> = pos + 1
+        WHILE e < len(g_ce_ring) && g_ce_ring[e] != 124 {
+            e = e + 1
+        }
+        g_ce_sha = strbuf("")
+        i = 0
+        WHILE i < 32 {
+            g_ce_sha[len(g_ce_sha)] = chain[i]
+            i = i + 1
+        }
+        # hashed region: opening '|' .. closing '|' inclusive
+        i = pos
+        WHILE i <= e {
+            g_ce_sha[len(g_ce_sha)] = g_ce_ring[i]
+            i = i + 1
+        }
+        chain = sha256(g_ce_sha)
+        pos = e + 1
+    }
+    IF len(chain) != 32 { RETURN 0 }
+    DECL same : int<64> = 1
+    i = 0
+    WHILE i < 32 {
+        IF chain[i] != g_ce_chain[i] { same = 0 }
+        i = i + 1
+    }
+    RETURN same
+}
+
+FUNC cert_fails() : int<64> {
+    RETURN g_ce_fails
+}

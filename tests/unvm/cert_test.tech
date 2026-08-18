@@ -1,0 +1,18 @@
+# tests/unvm/cert_test.tech — V0.5: certificate hash chain + tamper response
+IMPORT unvm/verification/certificates.tech
+
+cert_clear()
+YIELD cert_bound(1, 5000, 5000, 0)
+YIELD cert_bound(2, 3000, 3010, 10)
+YIELD cert_verify()                 # 1: chain intact after honest records
+
+# flip one payload byte inside the first record -> replay must diverge
+g_ce_ring[4] = g_ce_ring[4] + 1
+YIELD g_ce_ring[4] != 124           # 1: we damaged a digit, not a delimiter
+YIELD cert_verify()                 # 0: tampering detected
+
+# a fresh chain verifies again (no cross-contamination)
+cert_clear()
+YIELD cert_bound(9, 1, 1, 0)
+YIELD cert_verify()                 # 1
+YIELD cert_fails()                  # 0
