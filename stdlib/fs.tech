@@ -1,0 +1,499 @@
+# stdlib/fs.tech — S4: crash-consistent journaling filesystem, pure .tech.
+#
+# The whole filesystem lives in one 4 KiB image (save/load = the disk):
+#
+#   [0..63]     header: magic "TFS1"
+#   [64..]      15 dir entries x 48B: used(8) inode(8) name(32, NUL-term)
+#   [784..]     15 inodes x 16B:      used(8) size(8)
+#   [1024..]    15 data blocks x 64B
+#   [1984..]    8 journal entries x 96B: state(8) op(8) idx(8) size(8)
+#                                        payload(64)
+#               state: 0 empty, 1 uncommitted, 2 committed
+#               ops: 1 data, 2 size, 3 create, 4 dir-clear, 5 inode-free,
+#                    6 rename
+#
+# Write-ahead rule: EVERY journal micro-step is flushed to the image:
+# append(uncommitted) -> flush; commit -> flush; checkpoint(apply+clear)
+# -> flush. Recovery on fs_mount replays committed entries (redo), discards
+# uncommitted ones (rollback); every committed prefix is a consistent
+# state; the journal resets after checkpoint (no wrap, v1).
+#
+# Limits (v1): 15 files, names <= 31 bytes, data <= 64 bytes per file.
+# fs_create/write return 0 ok, -1 error; fs_read -> byte count or -1;
+# fs_stat -> size or -1.
+
+DECL fs_img : buf<> = strbuf("")
+DECL fs_path : buf<> = strbuf("")
+DECL fs_mounted : int<64> = 0
+
+DECL FS_HDR : int<64> = 0
+DECL FS_DIR : int<64> = 64
+DECL FS_INO : int<64> = 784
+DECL FS_DATA : int<64> = 1024
+DECL FS_JNL : int<64> = 1984
+DECL FS_NJ : int<64> = 8
+DECL FS_MAXF : int<64> = 15
+
+# ---------------- low-level image field access ----------------
+FUNC fs_w64(off : int<64>, v : int<64>) {
+    DECL k : int<64> = 0
+    WHILE k < 8 {
+        fs_img[off + k] = (v >> (k * 8)) & 255
+        k = k + 1
+    }
+}
+FUNC fs_r64(off : int<64>) : int<64> {
+    DECL v : int<64> = 0
+    DECL k : int<64> = 7
+    WHILE k >= 0 {
+        v = (v << 8) | fs_img[off + k]
+        k = k - 1
+    }
+    RETURN v
+}
+FUNC fs_flush() {
+    save(fs_path, fs_img)
+}
+
+# payload writer helper (little-endian into a buf<>)
+FUNC fs_p_w64(payload : buf<>, off : int<64>, v : int<64>) {
+    DECL k : int<64> = 0
+    WHILE k < 8 {
+        payload[off + k] = (v >> (k * 8)) & 255
+        k = k + 1
+    }
+}
+
+FUNC fs_dir_addr(slot : int<64>) : int<64> {
+    RETURN 64 + slot * 48
+}
+FUNC fs_ino_addr(idx : int<64>) : int<64> {
+    RETURN 784 + idx * 16
+}
+FUNC fs_data_addr(idx : int<64>) : int<64> {
+    RETURN 1024 + idx * 64
+}
+FUNC fs_j_addr(j : int<64>) : int<64> {
+    RETURN 1984 + j * 96
+}
+
+# ---------------- journal ----------------
+# fs_j_add(op, idx, size, payload) -> journal slot or -1 (append, flush)
+FUNC fs_j_add(op : int<64>, idx : int<64>, size : int<64>, payload : buf<>) : int<64> {
+    DECL j : int<64> = 0
+    DECL slot : int<64> = 0 - 1
+    WHILE j < 8 && slot < 0 {
+        IF fs_r64(fs_j_addr(j)) == 0 {
+            slot = j
+        }
+        j = j + 1
+    }
+    IF slot < 0 {
+        RETURN 0 - 1
+    }
+    fs_w64(fs_j_addr(slot) + 8, op)
+    fs_w64(fs_j_addr(slot) + 16, idx)
+    fs_w64(fs_j_addr(slot) + 24, size)
+    DECL k : int<64> = 0
+    WHILE k < 64 {
+        DECL b : int<64> = 0
+        IF k < len(payload) {
+            b = payload[k]
+        }
+        fs_img[fs_j_addr(slot) + 32 + k] = b
+        k = k + 1
+    }
+    fs_w64(fs_j_addr(slot), 1)             # uncommitted LAST
+    fs_flush()
+    RETURN slot
+}
+
+FUNC fs_j_commit(slot : int<64>) {
+    fs_w64(fs_j_addr(slot), 2)
+    fs_flush()
+}
+
+# apply one entry to the live structures
+FUNC fs_j_apply(j : int<64>) {
+    DECL a : int<64> = fs_j_addr(j)
+    DECL op : int<64> = fs_r64(a + 8)
+    DECL idx : int<64> = fs_r64(a + 16)
+    DECL size : int<64> = fs_r64(a + 24)
+    DECL k : int<64> = 0
+    IF op == 1 {                           # data -> block
+        WHILE k < 64 {
+            fs_img[fs_data_addr(idx) + k] = fs_img[a + 32 + k]
+            k = k + 1
+        }
+    }
+    IF op == 2 {                           # size -> inode
+        fs_w64(fs_ino_addr(idx) + 8, size)
+    }
+    IF op == 3 {                           # create: dir + fresh inode
+        DECL da : int<64> = fs_dir_addr(idx)
+        fs_w64(da, 1)
+        DECL ino : int<64> = fs_r64(a + 32)   # payload[0..8) = inode idx
+        fs_w64(da + 8, ino)
+        # name from payload[8..)
+        k = 0
+        WHILE k < 32 {
+            fs_img[da + 16 + k] = fs_img[a + 40 + k]
+            k = k + 1
+        }
+        fs_w64(fs_ino_addr(ino), 1)
+        fs_w64(fs_ino_addr(ino) + 8, 0)
+    }
+    IF op == 4 {                           # dir clear
+        fs_w64(fs_dir_addr(idx), 0)
+    }
+    IF op == 5 {                           # inode free
+        fs_w64(fs_ino_addr(idx), 0)
+        fs_w64(fs_ino_addr(idx) + 8, 0)
+    }
+    IF op == 6 {                           # rename: payload = new name
+        DECL da2 : int<64> = fs_dir_addr(idx)
+        k = 0
+        WHILE k < 32 {
+            fs_img[da2 + 16 + k] = fs_img[a + 32 + k]
+            k = k + 1
+        }
+    }
+}
+
+# checkpoint: apply all committed entries in order, clear journal, flush
+FUNC fs_j_checkpoint() {
+    DECL j : int<64> = 0
+    WHILE j < 8 {
+        IF fs_r64(fs_j_addr(j)) == 2 {
+            fs_j_apply(j)
+        }
+        j = j + 1
+    }
+    j = 0
+    WHILE j < 8 {
+        fs_w64(fs_j_addr(j), 0)
+        j = j + 1
+    }
+    fs_flush()
+}
+
+# recovery on mount: redo committed, discard uncommitted, flush
+FUNC fs_j_recover() {
+    fs_j_checkpoint()                      # identical rule set
+}
+
+# ---------------- lookup helpers ----------------
+FUNC fs_name_eq(slot : int<64>, name : buf<>) : int<64> {
+    DECL da : int<64> = fs_dir_addr(slot)
+    DECL k : int<64> = 0
+    WHILE k < 32 {
+        DECL b : int<64> = 0
+        IF k < len(name) {
+            b = name[k]
+        }
+        IF fs_img[da + 16 + k] != b {
+            RETURN 0
+        }
+        k = k + 1
+    }
+    RETURN 1
+}
+
+FUNC fs_find(name : buf<>) : int<64> {     # -> dir slot or -1
+    DECL s : int<64> = 0
+    WHILE s < 15 {
+        IF fs_r64(fs_dir_addr(s)) == 1 {
+            IF fs_name_eq(s, name) == 1 {
+                RETURN s
+            }
+        }
+        s = s + 1
+    }
+    RETURN 0 - 1
+}
+
+FUNC fs_free_dir() : int<64> {
+    DECL s : int<64> = 0
+    WHILE s < 15 {
+        IF fs_r64(fs_dir_addr(s)) == 0 {
+            RETURN s
+        }
+        s = s + 1
+    }
+    RETURN 0 - 1
+}
+
+FUNC fs_free_ino() : int<64> {
+    DECL s : int<64> = 0
+    WHILE s < 15 {
+        IF fs_r64(fs_ino_addr(s)) == 0 {
+            RETURN s
+        }
+        s = s + 1
+    }
+    RETURN 0 - 1
+}
+
+# ---------------- lifecycle ----------------
+FUNC fs_init(path : buf<>) : int<64> {
+    fs_path = strbuf("")
+    DECL j : int<64> = 0
+    WHILE j < len(path) {
+        fs_path[j] = path[j]
+        j = j + 1
+    }
+    fs_img = strbuf("")
+    fs_w64(0, 827699793)                     # "TFS1" signature value
+    DECL i : int<64> = 64
+    WHILE i < 4096 {
+        fs_img[i] = 0
+        i = i + 1
+    }
+    fs_img[0] = 84
+    fs_img[1] = 70
+    fs_img[2] = 83
+    fs_img[3] = 49
+    fs_mounted = 1
+    fs_flush()
+    RETURN 0
+}
+
+FUNC fs_mount(path : buf<>) : int<64> {
+    fs_path = strbuf("")
+    DECL j : int<64> = 0
+    WHILE j < len(path) {
+        fs_path[j] = path[j]
+        j = j + 1
+    }
+    DECL img : buf<> = load(path)
+    IF img == null {
+        RETURN 0
+    }
+    IF img[0] != 84 || img[1] != 70 || img[2] != 83 || img[3] != 49 {
+        RETURN 0
+    }
+    fs_img = img
+    fs_mounted = 1
+    fs_j_recover()
+    RETURN 1
+}
+
+FUNC fs_unmount() {
+    IF fs_mounted == 1 {
+        fs_flush()
+    }
+    fs_mounted = 0
+}
+
+# ---------------- file operations ----------------
+FUNC fs_exists(name : buf<>) : int<64> {
+    IF fs_find(name) >= 0 {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+FUNC fs_count() : int<64> {
+    DECL n : int<64> = 0
+    DECL s : int<64> = 0
+    WHILE s < 15 {
+        IF fs_r64(fs_dir_addr(s)) == 1 {
+            n = n + 1
+        }
+        s = s + 1
+    }
+    RETURN n
+}
+
+FUNC fs_stat(name : buf<>) : int<64> {
+    DECL s : int<64> = fs_find(name)
+    IF s < 0 {
+        RETURN 0 - 1
+    }
+    DECL ino : int<64> = fs_r64(fs_dir_addr(s) + 8)
+    RETURN fs_r64(fs_ino_addr(ino) + 8)
+}
+
+FUNC fs_read(name : buf<>, out : buf<>) : int<64> {
+    DECL s : int<64> = fs_find(name)
+    IF s < 0 {
+        RETURN 0 - 1
+    }
+    DECL ino : int<64> = fs_r64(fs_dir_addr(s) + 8)
+    DECL sz : int<64> = fs_r64(fs_ino_addr(ino) + 8)
+    DECL k : int<64> = 0
+    WHILE k < sz {
+        out[k] = fs_img[fs_data_addr(ino) + k]
+        k = k + 1
+    }
+    RETURN sz
+}
+
+# --- create: journal [create][data][size], each committed, then checkpoint
+FUNC fs_create_upto(name : buf<>, data : buf<>, stage : int<64>) : int<64> {
+    IF fs_find(name) >= 0 {
+        RETURN 0 - 1
+    }
+    DECL dslot : int<64> = fs_free_dir()
+    DECL islot : int<64> = fs_free_ino()
+    IF dslot < 0 || islot < 0 {
+        RETURN 0 - 1
+    }
+    DECL payload : buf<> = strbuf("")
+    fs_p_w64(payload, 0, islot)
+    DECL k : int<64> = 0
+    WHILE k < len(name) && k < 31 {
+        payload[8 + k] = name[k]
+        k = k + 1
+    }
+    payload[8 + len(name)] = 0
+    DECL j1 : int<64> = fs_j_add(3, dslot, 0, payload)
+    IF j1 < 0 {
+        RETURN 0 - 1
+    }
+    IF stage == 1 {
+        RETURN 0                            # crash: uncommitted create
+    }
+    fs_j_commit(j1)
+    IF stage == 2 {
+        RETURN 0                            # crash: committed, unapplied
+    }
+    DECL sz : int<64> = len(data)
+    IF sz > 64 {
+        sz = 64
+    }
+    DECL j2 : int<64> = fs_j_add(1, islot, sz, data)
+    fs_j_commit(j2)
+    DECL empty : buf<> = strbuf("")
+    DECL j3 : int<64> = fs_j_add(2, islot, sz, empty)
+    fs_j_commit(j3)
+    fs_j_checkpoint()
+    RETURN 0
+}
+
+FUNC fs_create(name : buf<>, data : buf<>) : int<64> {
+    RETURN fs_create_upto(name, data, 9)
+}
+
+# --- write: journal [data][size]
+FUNC fs_write_upto(name : buf<>, data : buf<>, stage : int<64>) : int<64> {
+    DECL s : int<64> = fs_find(name)
+    IF s < 0 {
+        RETURN 0 - 1
+    }
+    DECL ino : int<64> = fs_r64(fs_dir_addr(s) + 8)
+    DECL sz : int<64> = len(data)
+    IF sz > 64 {
+        sz = 64
+    }
+    DECL j1 : int<64> = fs_j_add(1, ino, sz, data)
+    IF stage == 1 {
+        RETURN 0                            # crash before commit
+    }
+    fs_j_commit(j1)
+    IF stage == 2 {
+        RETURN 0                            # crash after commit
+    }
+    DECL empty : buf<> = strbuf("")
+    DECL j2 : int<64> = fs_j_add(2, ino, sz, empty)
+    fs_j_commit(j2)
+    fs_j_checkpoint()
+    RETURN 0
+}
+
+FUNC fs_write(name : buf<>, data : buf<>) : int<64> {
+    RETURN fs_write_upto(name, data, 9)
+}
+
+# --- rename: journal [rename]
+FUNC fs_rename(old : buf<>, new : buf<>) : int<64> {
+    DECL s : int<64> = fs_find(old)
+    IF s < 0 {
+        RETURN 0 - 1
+    }
+    DECL payload : buf<> = strbuf("")
+    DECL k : int<64> = 0
+    WHILE k < len(new) && k < 31 {
+        payload[k] = new[k]
+        k = k + 1
+    }
+    payload[len(new)] = 0
+    DECL j1 : int<64> = fs_j_add(6, s, 0, payload)
+    fs_j_commit(j1)
+    fs_j_checkpoint()
+    RETURN 0
+}
+
+# --- delete: journal [dir-clear][inode-free] (directory first)
+FUNC fs_delete(name : buf<>) : int<64> {
+    DECL s : int<64> = fs_find(name)
+    IF s < 0 {
+        RETURN 0 - 1
+    }
+    DECL ino : int<64> = fs_r64(fs_dir_addr(s) + 8)
+    DECL empty : buf<> = strbuf("")
+    DECL j1 : int<64> = fs_j_add(4, s, 0, empty)
+    fs_j_commit(j1)
+    DECL j2 : int<64> = fs_j_add(5, ino, 0, empty)
+    fs_j_commit(j2)
+    fs_j_checkpoint()
+    RETURN 0
+}
+
+# --- list: pack NUL-terminated names (dir slot order)
+FUNC fs_list(out : buf<>) : int<64> {
+    DECL s : int<64> = 0
+    WHILE s < 15 {
+        IF fs_r64(fs_dir_addr(s)) == 1 {
+            DECL da : int<64> = fs_dir_addr(s)
+            DECL k : int<64> = 0
+            DECL done : int<64> = 0
+            WHILE k < 32 && done == 0 {
+                DECL b : int<64> = fs_img[da + 16 + k]
+                IF b == 0 {
+                    done = 1
+                }
+                ELSE {
+                    out[len(out)] = b
+                    k = k + 1
+                }
+            }
+            out[len(out)] = 0
+        }
+        s = s + 1
+    }
+    RETURN 0
+}
+
+FUNC fs_list_count(listing : buf<>) : int<64> {
+    DECL n : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < len(listing) {
+        IF listing[i] == 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    RETURN n
+}
+
+FUNC fs_list_get(listing : buf<>, idx : int<64>) : buf<> {
+    DECL cur : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < len(listing) {
+        IF cur == idx {
+            DECL out : buf<> = strbuf("")
+            WHILE i < len(listing) && listing[i] != 0 {
+                out[len(out)] = listing[i]
+                i = i + 1
+            }
+            RETURN out
+        }
+        WHILE i < len(listing) && listing[i] != 0 {
+            i = i + 1
+        }
+        i = i + 1
+        cur = cur + 1
+    }
+    RETURN strbuf("")
+}
