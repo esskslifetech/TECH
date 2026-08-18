@@ -1,0 +1,75 @@
+# tests/unvm/signal_test.tech — U2.5 FFT vs DFT, Parseval (cross-domain)
+IMPORT unvm/engines/signal/dsp.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# impulse: X[k] = 1 for all k (first 8 bins checked at milli precision)
+DECL t : int<64> = 0
+WHILE t < 64 {
+    g_f_re[t] = 0.0
+    g_f_im[t] = 0.0
+    t = t + 1
+}
+g_f_re[0] = 1.0
+fft_run(64)
+DECL dev : int<64> = 0
+t = 0
+WHILE t < 8 {
+    dev = dev + m3(fft_abs(t)) - 1000
+    t = t + 1
+}
+YIELD cert_bound(301, dev, 0, 1)
+
+# tone k=3 of N=64: |X[3]| = |X[61]| = 32, everything else near zero
+dsp_tone(64, 3)
+fft_run(64)
+YIELD cert_bound(302, m3(fft_abs(3)), 32000, 2)
+YIELD cert_bound(303, m3(fft_abs(61)), 32000, 2)
+YIELD cert_bound(304, m3(fft_abs(5)), 0, 2)
+
+# FFT equals the DFT definition (max component diff, N=16).
+# Order matters: the DFT reads the tone into g_q first, then the in-place
+# FFT overwrites g_f; compare g_f (FFT) against g_q (DFT).
+dsp_tone(16, 5)
+dft_run(16)
+fft_run(16)
+DECL mx : int<64> = 0
+t = 0
+WHILE t < 16 {
+    DECL dr : int<64> = m3(g_f_re[t] - g_q_re[t])
+    IF dr < 0 { dr = 0 - dr }
+    DECL di : int<64> = m3(g_f_im[t] - g_q_im[t])
+    IF di < 0 { di = 0 - di }
+    IF dr > mx { mx = dr }
+    IF di > mx { mx = di }
+    t = t + 1
+}
+YIELD cert_bound(305, mx, 0, 2)
+
+# Parseval (signal <-> math cross-domain certificate):
+#   sum |x|^2  ==  (1/n) sum |X|^2
+dsp_tone(64, 3)
+dsp_save_x2(64)
+fft_run(64)
+DECL sx : float<64> = 0.0
+t = 0
+WHILE t < 64 {
+    sx = sx + g_f_x2[t]
+    t = t + 1
+}
+DECL sX : float<64> = 0.0
+t = 0
+WHILE t < 64 {
+    sX = sX + g_f_re[t] * g_f_re[t] + g_f_im[t] * g_f_im[t]
+    t = t + 1
+}
+YIELD cert_bound(306, m3(sX / (64)), m3(sx), 2)
+
+YIELD cert_fails()
+YIELD cert_verify()

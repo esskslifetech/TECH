@@ -1,0 +1,143 @@
+# ============================================================================
+# unvm/engines/math/symbolic.tech — U1.6: computer algebra core
+#
+# Expression-tree computer algebra in pure TECH: construction, evaluation
+# (bottom-up over the DAG), differentiation with product/chain/power rules
+# (recursion through the call_fn trampoline — machine contract 10), and
+# strength-reduction simplification (0+x, 1*x, x^1, x^0, const folding).
+#
+# Kinds: 0 const (value cached), 1 var, 2 add, 3 sub, 4 mul, 5 pow^n
+# (aux = integer exponent), 6 sin, 7 cos, 8 exp.
+# ============================================================================
+
+DECL g_sy_k   : buf<256, int<64>> = null
+DECL g_sy_l   : buf<256, int<64>> = null
+DECL g_sy_r   : buf<256, int<64>> = null
+DECL g_sy_aux : buf<256, int<64>> = null
+DECL g_sy_cv  : buf<256, float<64>> = null   # const values cache
+DECL g_sy_ev  : buf<256, float<64>> = null   # eval workspace
+DECL g_sy_n   : int<64> = 0
+
+FUNC sy_reset() {
+    g_sy_n = 0
+}
+
+FUNC sy_node(k : int<64>, l : int<64>, r : int<64>, aux : int<64>) : int<64> {
+    g_sy_k[g_sy_n] = k
+    g_sy_l[g_sy_n] = l
+    g_sy_r[g_sy_n] = r
+    g_sy_aux[g_sy_n] = aux
+    g_sy_n = g_sy_n + 1
+    RETURN g_sy_n - 1
+}
+
+FUNC sy_const(f : float<64>) : int<64> {
+    DECL id : int<64> = sy_node(0, 0, 0, 0)
+    g_sy_cv[id] = f
+    RETURN id
+}
+
+FUNC sy_var() : int<64> {
+    RETURN sy_node(1, 0, 0, 0)
+}
+
+FUNC sy_add(a : int<64>, b : int<64>) : int<64> {
+    RETURN sy_node(2, a, b, 0)
+}
+
+FUNC sy_sub(a : int<64>, b : int<64>) : int<64> {
+    RETURN sy_node(3, a, b, 0)
+}
+
+FUNC sy_mul(a : int<64>, b : int<64>) : int<64> {
+    RETURN sy_node(4, a, b, 0)
+}
+
+FUNC sy_powi(a : int<64>, n : int<64>) : int<64> {
+    RETURN sy_node(5, a, 0, n)
+}
+
+FUNC sy_sin(a : int<64>) : int<64> {
+    RETURN sy_node(6, a, 0, 0)
+}
+
+FUNC sy_cos(a : int<64>) : int<64> {
+    RETURN sy_node(7, a, 0, 0)
+}
+
+FUNC sy_exp(a : int<64>) : int<64> {
+    RETURN sy_node(8, a, 0, 0)
+}
+
+FUNC sy_is_const(id : int<64>) : int<64> {
+    IF g_sy_k[id] == 0 { RETURN 1 }
+    RETURN 0
+}
+
+# strength-reduction simplification (one local step; constructors below)
+FUNC sy_sadd(a : int<64>, b : int<64>) : int<64> {
+    IF sy_is_const(a) == 1 && sy_is_const(b) == 1 {
+        RETURN sy_const(g_sy_cv[a] + g_sy_cv[b])
+    }
+    IF sy_is_const(a) == 1 && g_sy_cv[a] == 0.0 { RETURN b }
+    IF sy_is_const(b) == 1 && g_sy_cv[b] == 0.0 { RETURN a }
+    RETURN sy_add(a, b)
+}
+
+FUNC sy_smul(a : int<64>, b : int<64>) : int<64> {
+    IF sy_is_const(a) == 1 && sy_is_const(b) == 1 {
+        RETURN sy_const(g_sy_cv[a] * g_sy_cv[b])
+    }
+    IF sy_is_const(a) == 1 && g_sy_cv[a] == 0.0 { RETURN sy_const(0.0) }
+    IF sy_is_const(b) == 1 && g_sy_cv[b] == 0.0 { RETURN sy_const(0.0) }
+    IF sy_is_const(a) == 1 && g_sy_cv[a] == 1.0 { RETURN b }
+    IF sy_is_const(b) == 1 && g_sy_cv[b] == 1.0 { RETURN a }
+    RETURN sy_mul(a, b)
+}
+
+# evaluation: children always have smaller ids, one bottom-up pass
+FUNC sy_eval(root : int<64>, x : float<64>) : float<64> {
+    DECL i : int<64> = 0
+    WHILE i <= root {
+        DECL k : int<64> = g_sy_k[i]
+        IF k == 0 { g_sy_ev[i] = g_sy_cv[i] }
+        IF k == 1 { g_sy_ev[i] = x }
+        IF k == 2 { g_sy_ev[i] = g_sy_ev[g_sy_l[i]] + g_sy_ev[g_sy_r[i]] }
+        IF k == 3 { g_sy_ev[i] = g_sy_ev[g_sy_l[i]] - g_sy_ev[g_sy_r[i]] }
+        IF k == 4 { g_sy_ev[i] = g_sy_ev[g_sy_l[i]] * g_sy_ev[g_sy_r[i]] }
+        IF k == 5 { g_sy_ev[i] = pow(g_sy_ev[g_sy_l[i]], g_sy_aux[i]) }
+        IF k == 6 { g_sy_ev[i] = sin(g_sy_ev[g_sy_l[i]]) }
+        IF k == 7 { g_sy_ev[i] = cos(g_sy_ev[g_sy_l[i]]) }
+        IF k == 8 { g_sy_ev[i] = exp(g_sy_ev[g_sy_l[i]]) }
+        i = i + 1
+    }
+    RETURN g_sy_ev[root]
+}
+
+# differentiation with respect to the single variable; recursion goes
+# through the runtime trampoline (fn_id resolves at runtime, so the
+# single-pass compiler never needs a forward declaration)
+FUNC sy_diff(id : int<64>) : int<64> {
+    DECL k : int<64> = g_sy_k[id]
+    IF k == 0 { RETURN sy_const(0.0) }
+    IF k == 1 { RETURN sy_const(1.0) }
+    DECL cid : int<64> = fn_id("sy_diff")
+    DECL l : int<64> = g_sy_l[id]
+    DECL r : int<64> = g_sy_r[id]
+    DECL dl : int<64> = call_fn(cid, l)
+    IF k == 2 { RETURN sy_sadd(dl, call_fn(cid, r)) }
+    IF k == 3 { RETURN sy_sub(dl, call_fn(cid, r)) }
+    IF k == 4 {
+        DECL dr : int<64> = call_fn(cid, r)
+        RETURN sy_sadd(sy_smul(dl, r), sy_smul(l, dr))
+    }
+    IF k == 5 {
+        DECL n : int<64> = g_sy_aux[id]
+        DECL f : float<64> = n
+        RETURN sy_smul(sy_const(f), sy_smul(sy_powi(l, n - 1), dl))
+    }
+    IF k == 6 { RETURN sy_smul(sy_cos(l), dl) }
+    IF k == 7 { RETURN sy_smul(sy_const(0.0 - 1.0), sy_smul(sy_sin(l), dl)) }
+    IF k == 8 { RETURN sy_smul(sy_exp(l), dl) }
+    RETURN sy_const(0.0)
+}

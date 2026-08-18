@@ -1,0 +1,56 @@
+# ============================================================================
+# unvm/engines/scientific/pde.tech — U1.5: 1D heat equation (method of lines)
+#
+# Explicit FTCS stencil for u_t = k u_xx on N cells with Dirichlet zero
+# boundary. Demonstrates the PDE solver template: the fundamental mode
+# sin(pi x) decays analytically as exp(-k pi^2 t), which gives a rigorous
+# manufactured-solution check (the verification suite measures the center
+# amplitude against exp(-k pi^2 t)).
+# ============================================================================
+
+DECL g_pd_n  : int<64> = 32
+DECL g_pd_u  : buf<256, float<64>> = null
+DECL g_pd_u2 : buf<256, float<64>> = null
+DECL g_pd_dx : float<64> = 0.0
+DECL g_pd_dt : float<64> = 0.0
+DECL g_pd_r  : float<64> = 0.0      # k dt / dx^2 (stability: <= 1/2)
+
+# initialize u = sin(pi x), k is set by caller before pde_init
+DECL g_pd_pi : float<64> = 3.141592653589793
+
+FUNC pde_init(k : float<64>, n : int<64>) {
+    g_pd_n = n
+    g_pd_dx = 1.0 / (n)
+    g_pd_dt = g_pd_dx * g_pd_dx / 4.0
+    g_pd_r = k * g_pd_dt / (g_pd_dx * g_pd_dx)
+    DECL i : int<64> = 0
+    WHILE i <= n {
+        g_pd_u[i] = sin(g_pd_pi * (i) * g_pd_dx)
+        i = i + 1
+    }
+}
+
+FUNC pde_steps(steps : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < steps {
+        DECL i : int<64> = 1
+        WHILE i < g_pd_n {
+            g_pd_u2[i] = g_pd_u[i] + g_pd_r * (g_pd_u[i - 1]
+                         - 2.0 * g_pd_u[i] + g_pd_u[i + 1])
+            i = i + 1
+        }
+        g_pd_u2[0] = 0.0
+        g_pd_u2[g_pd_n] = 0.0
+        i = 0
+        WHILE i <= g_pd_n {
+            g_pd_u[i] = g_pd_u2[i]
+            i = i + 1
+        }
+        s = s + 1
+    }
+}
+
+# center amplitude of the fundamental mode (sin(pi/2) = 1)
+FUNC pde_center() : float<64> {
+    RETURN g_pd_u[g_pd_n //// 2]
+}

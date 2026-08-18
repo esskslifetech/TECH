@@ -1,0 +1,112 @@
+# ============================================================================
+# unvm/engines/signal/dsp.tech — U2.5: radix-2 FFT + reference DFT
+#
+# Iterative in-place Cooley-Tukey FFT (decimation in time, bit-reversal
+# permutation) over module-held complex arrays. A direct O(N^2) DFT is
+# included as the cross-check reference so the suite can prove the fast
+# transform equals the definition, and Parseval's theorem is verified as
+# the cross-domain (signal <-> math) certificate.
+# ============================================================================
+
+DECL g_f_re : buf<256, float<64>> = null
+DECL g_f_im : buf<256, float<64>> = null
+DECL g_q_re : buf<256, float<64>> = null    # reference DFT workspace
+DECL g_q_im : buf<256, float<64>> = null
+DECL g_f_pi : float<64> = 3.141592653589793
+
+FUNC fft_abs(i : int<64>) : float<64> {
+    RETURN sqrt(g_f_re[i] * g_f_re[i] + g_f_im[i] * g_f_im[i])
+}
+
+# iterative radix-2 FFT of the first n samples (n power of two)
+FUNC fft_run(n : int<64>) {
+    # bit-reversal permutation
+    DECL i : int<64> = 1
+    DECL j : int<64> = 0
+    WHILE i < n {
+        DECL bit : int<64> = n //// 2
+        WHILE j >= bit && bit >= 2 {
+            j = j - bit
+            bit = bit //// 2
+        }
+        j = j + bit
+        IF i < j {
+            DECL tr : float<64> = g_f_re[i]
+            g_f_re[i] = g_f_re[j]
+            g_f_re[j] = tr
+            DECL ti : float<64> = g_f_im[i]
+            g_f_im[i] = g_f_im[j]
+            g_f_im[j] = ti
+        }
+        i = i + 1
+    }
+    # butterflies
+    DECL len : int<64> = 2
+    WHILE len <= n {
+        DECL half : int<64> = len //// 2
+        DECL k : int<64> = 0
+        WHILE k < half {
+            DECL ang : float<64> = g_f_pi * 2.0 * k / len
+            DECL wr : float<64> = cos(ang)
+            DECL wi : float<64> = 0.0 - sin(ang)
+            DECL b : int<64> = k
+            WHILE b < n {
+                DECL er : float<64> = g_f_re[b]
+                DECL ei : float<64> = g_f_im[b]
+                DECL orr : float<64> = g_f_re[b + half]
+                DECL ori : float<64> = g_f_im[b + half]
+                DECL vr : float<64> = orr * wr - ori * wi
+                DECL vi : float<64> = orr * wi + ori * wr
+                g_f_re[b] = er + vr
+                g_f_im[b] = ei + vi
+                g_f_re[b + half] = er - vr
+                g_f_im[b + half] = ei - vi
+                b = b + len
+            }
+            k = k + 1
+        }
+        len = len * 2
+    }
+}
+
+# direct DFT (definition) into g_q_*, for cross-checking
+FUNC dft_run(n : int<64>) {
+    DECL k : int<64> = 0
+    WHILE k < n {
+        DECL sr : float<64> = 0.0
+        DECL si : float<64> = 0.0
+        DECL t : int<64> = 0
+        WHILE t < n {
+            DECL ang : float<64> = g_f_pi * 2.0 * k * t / n
+            DECL wr : float<64> = cos(ang)
+            DECL wi : float<64> = 0.0 - sin(ang)
+            sr = sr + g_f_re[t] * wr - g_f_im[t] * wi
+            si = si + g_f_re[t] * wi + g_f_im[t] * wr
+            t = t + 1
+        }
+        g_q_re[k] = sr
+        g_q_im[k] = si
+        k = k + 1
+    }
+}
+
+# fill input from a closure-free generator: x[t] = cos(2 pi fr t / n)
+FUNC dsp_tone(n : int<64>, fr : int<64>) {
+    DECL t : int<64> = 0
+    WHILE t < n {
+        g_f_re[t] = cos(g_f_pi * 2.0 * fr * t / n)
+        g_f_im[t] = 0.0
+        t = t + 1
+    }
+}
+
+# parseval: (1/n) sum |X|^2 - sum |x|^2 computed against saved originals
+DECL g_f_x2 : buf<256, float<64>> = null
+
+FUNC dsp_save_x2(n : int<64>) {
+    DECL t : int<64> = 0
+    WHILE t < n {
+        g_f_x2[t] = g_f_re[t] * g_f_re[t] + g_f_im[t] * g_f_im[t]
+        t = t + 1
+    }
+}

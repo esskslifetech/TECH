@@ -1,0 +1,93 @@
+# ============================================================================
+# unvm/engines/scientific/ode.tech — U1.5: RK4 integrator
+#
+# Classic 4th-order Runge-Kutta on module state vectors. The derivative
+# function is supplied by NAME and dispatched through the runtime trampoline
+# call_fn(fn_id(name), 0) — the single-pass compiler's legal forward-call
+# mechanism (machine contract 10). Derivatives read g_ode_y/g_ode_t and
+# write g_ode_dy.
+# ============================================================================
+
+DECL g_ode_n  : int<64> = 1
+DECL g_ode_t  : float<64> = 0.0
+DECL g_ode_y  : buf<64, float<64>> = null
+DECL g_ode_dy : buf<64, float<64>> = null
+DECL g_ode_k1 : buf<64, float<64>> = null
+DECL g_ode_k2 : buf<64, float<64>> = null
+DECL g_ode_k3 : buf<64, float<64>> = null
+DECL g_ode_yt : buf<64, float<64>> = null
+
+# one classical RK4 step of size h; derivative function named `fname`
+FUNC rk4_step(fname : str<utf8>, h : float<64>) {
+    DECL fid : int<64> = fn_id(fname)
+    DECL tmp : float<64> = 0.0
+    DECL i : int<64> = 0
+    # k1 = f(t, y)
+    call_fn(fid, 0)
+    WHILE i < g_ode_n {
+        g_ode_k1[i] = g_ode_dy[i]
+        g_ode_yt[i] = g_ode_y[i] + (h / 2.0) * g_ode_k1[i]
+        i = i + 1
+    }
+    # k2 = f(t + h/2, y + h/2 k1)
+    g_ode_t = g_ode_t + h / 2.0
+    i = 0
+    WHILE i < g_ode_n {
+        tmp = g_ode_y[i]
+        g_ode_y[i] = g_ode_yt[i]
+        g_ode_yt[i] = tmp
+        i = i + 1
+    }
+    call_fn(fid, 0)
+    i = 0
+    WHILE i < g_ode_n {
+        g_ode_k2[i] = g_ode_dy[i]
+        tmp = g_ode_y[i]
+        g_ode_y[i] = g_ode_yt[i]
+        g_ode_yt[i] = g_ode_y[i] + (h / 2.0) * g_ode_k2[i]
+        i = i + 1
+    }
+    # k3 = f(t + h/2, y + h/2 k2)
+    i = 0
+    WHILE i < g_ode_n {
+        tmp = g_ode_y[i]
+        g_ode_y[i] = g_ode_yt[i]
+        g_ode_yt[i] = tmp
+        i = i + 1
+    }
+    call_fn(fid, 0)
+    i = 0
+    WHILE i < g_ode_n {
+        g_ode_k3[i] = g_ode_dy[i]
+        tmp = g_ode_y[i]
+        g_ode_y[i] = g_ode_yt[i]
+        g_ode_yt[i] = g_ode_y[i] + h * g_ode_k3[i]
+        i = i + 1
+    }
+    # k4 = f(t + h, y + h k3);  after the swap the scratch holds ORIGINAL y
+    g_ode_t = g_ode_t + h / 2.0
+    i = 0
+    WHILE i < g_ode_n {
+        tmp = g_ode_y[i]
+        g_ode_y[i] = g_ode_yt[i]
+        g_ode_yt[i] = tmp
+        i = i + 1
+    }
+    call_fn(fid, 0)
+    # y_new = y_orig + h/6 (k1 + 2 k2 + 2 k3 + k4)
+    i = 0
+    WHILE i < g_ode_n {
+        g_ode_y[i] = g_ode_yt[i] + (h / 6.0) * (g_ode_k1[i] + 2.0 * g_ode_k2[i]
+                     + 2.0 * g_ode_k3[i] + g_ode_dy[i])
+        i = i + 1
+    }
+}
+
+# integrate `steps` steps of size h
+FUNC rk4_run(fname : str<utf8>, h : float<64>, steps : int<64>) {
+    DECL s : int<64> = 0
+    WHILE s < steps {
+        rk4_step(fname, h)
+        s = s + 1
+    }
+}

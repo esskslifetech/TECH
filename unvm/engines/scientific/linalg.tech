@@ -1,0 +1,158 @@
+# ============================================================================
+# unvm/engines/scientific/linalg.tech — U1.4: BLAS/LAPACK-class kernels
+#
+# Real dense linear algebra in pure TECH: matmul, dot, LU-free Gaussian
+# elimination with partial pivoting, and power-iteration eigen solving.
+# Operates on module-owned typed global buffers (<= 8x8), the UCG op class
+# behind the future tensor type family.
+# ============================================================================
+
+DECL g_la_a : buf<64, float<64>> = null
+DECL g_la_b : buf<64, float<64>> = null
+DECL g_la_c : buf<64, float<64>> = null
+DECL g_la_v : buf<8, float<64>> = null      # rhs in, solution/eigvec out
+DECL g_la_w : buf<8, float<64>> = null      # scratch
+
+FUNC la_set(m : int<64>, i : int<64>, j : int<64>, v : float<64>) {
+    IF m == 0 { g_la_a[i * 8 + j] = v }
+    IF m == 1 { g_la_b[i * 8 + j] = v }
+}
+
+FUNC la_get(m : int<64>, i : int<64>, j : int<64>) : float<64> {
+    IF m == 0 { RETURN g_la_a[i * 8 + j] }
+    RETURN g_la_b[i * 8 + j]
+}
+
+# C = A * B for n x n (n <= 8)
+FUNC la_matmul(n : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL j : int<64> = 0
+        WHILE j < n {
+            DECL s : float<64> = 0.0
+            DECL k : int<64> = 0
+            WHILE k < n {
+                s = s + g_la_a[i * 8 + k] * g_la_b[k * 8 + j]
+                k = k + 1
+            }
+            g_la_c[i * 8 + j] = s
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+FUNC la_absf(f : float<64>) : float<64> {
+    IF f < 0.0 { RETURN 0.0 - f }
+    RETURN f
+}
+
+# Solve A x = v with partial-pivot Gaussian elimination.
+# Result replaces g_la_v. Returns 0 on near-singular pivot.
+FUNC la_solve(n : int<64>) : int<64> {
+    DECL col : int<64> = 0
+    WHILE col < n {
+        # pivot: row with max |A[r][col]| for r >= col
+        DECL pr : int<64> = col
+        DECL best : float<64> = la_absf(g_la_a[col * 8 + col])
+        DECL r : int<64> = col + 1
+        WHILE r < n {
+            DECL cand : float<64> = la_absf(g_la_a[r * 8 + col])
+            IF cand > best {
+                best = cand
+                pr = r
+            }
+            r = r + 1
+        }
+        IF best < 0.000000001 { RETURN 0 }
+        IF pr != col {
+            DECL j : int<64> = 0
+            WHILE j < n {
+                DECL t : float<64> = g_la_a[col * 8 + j]
+                g_la_a[col * 8 + j] = g_la_a[pr * 8 + j]
+                g_la_a[pr * 8 + j] = t
+                j = j + 1
+            }
+            DECL tv : float<64> = g_la_v[col]
+            g_la_v[col] = g_la_v[pr]
+            g_la_v[pr] = tv
+        }
+        # eliminate below
+        r = col + 1
+        WHILE r < n {
+            DECL f : float<64> = g_la_a[r * 8 + col] / g_la_a[col * 8 + col]
+            DECL j2 : int<64> = col
+            WHILE j2 < n {
+                g_la_a[r * 8 + j2] = g_la_a[r * 8 + j2] - f * g_la_a[col * 8 + j2]
+                j2 = j2 + 1
+            }
+            g_la_v[r] = g_la_v[r] - f * g_la_v[col]
+            r = r + 1
+        }
+        col = col + 1
+    }
+    # back substitution
+    DECL i : int<64> = n - 1
+    WHILE i >= 0 {
+        DECL s : float<64> = g_la_v[i]
+        DECL j : int<64> = i + 1
+        WHILE j < n {
+            s = s - g_la_a[i * 8 + j] * g_la_v[j]
+            j = j + 1
+        }
+        g_la_v[i] = s / g_la_a[i * 8 + i]
+        i = i - 1
+    }
+    RETURN 1
+}
+
+# dominant eigenvalue/eigenvector by power iteration.
+# Vector starts in g_la_v; after `iters` it holds the (max-norm-1)
+# eigenvector. Returns the Rayleigh-quotient eigenvalue.
+FUNC la_eigen(n : int<64>, iters : int<64>) : float<64> {
+    DECL it : int<64> = 0
+    WHILE it < iters {
+        # w = A v
+        DECL i : int<64> = 0
+        WHILE i < n {
+            DECL s : float<64> = 0.0
+            DECL j : int<64> = 0
+            WHILE j < n {
+                s = s + g_la_a[i * 8 + j] * g_la_v[j]
+                j = j + 1
+            }
+            g_la_w[i] = s
+            i = i + 1
+        }
+        # normalize by max |component|
+        DECL mx : float<64> = 0.0
+        i = 0
+        WHILE i < n {
+            DECL a : float<64> = la_absf(g_la_w[i])
+            IF a > mx { mx = a }
+            i = i + 1
+        }
+        i = 0
+        WHILE i < n {
+            g_la_v[i] = g_la_w[i] / mx
+            i = i + 1
+        }
+        it = it + 1
+    }
+    # Rayleigh quotient (v' A v) / (v' v)
+    DECL num : float<64> = 0.0
+    DECL den : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL s : float<64> = 0.0
+        DECL j : int<64> = 0
+        WHILE j < n {
+            s = s + g_la_a[i * 8 + j] * g_la_v[j]
+            j = j + 1
+        }
+        num = num + g_la_v[i] * s
+        den = den + g_la_v[i] * g_la_v[i]
+        i = i + 1
+    }
+    RETURN num / den
+}
