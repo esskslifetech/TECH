@@ -118,8 +118,12 @@ AWAIT <expr>                           suspend one step; return next state
   step; `AWAIT expr` sets the reserved flag `__coro_susp = 1` and
   returns `expr`; `RETURN v` completes the task. Locals are not
   preserved across steps in v1 — carry state in parameters.
-- `stdlib/async.tech` provides `coro_run_all(fids, sts, n)`, a
-  round-robin scheduler that drives any number of tasks to completion.
+- Cooperative schedulers are built directly on `call_fn(fn_id("name"), arg)`
+  trampolines — see `kernel/core.tech`, whose process driver runs rounds of
+  tasks through exactly this mechanism.
+  (The former `stdlib/async.tech` helper was removed upstream; the
+  language-level `ASYNC`/`AWAIT` markers above remain in the compiler, and
+  the NL frontend generates the same shape.)
 
 ## META directives
 
@@ -132,6 +136,23 @@ META @known(pattern:fibonacci)
 
 `@elim(safe)` is semantics-preserving. `@elim(strict)` additionally drops
 unused stores and pure calls. `@elim(none)` disables elimination.
+
+Evolution-phase directives (tooling-level: consumed by the passes in
+`mcp/`, the schedulers, and the kernel manifest — the core compiler treats
+unknown directives inertly, so modules carrying them still compile and run
+identically):
+
+```
+META @optimize(pattern:<name>)          inserted automatically by mcp/pass2_patterns.tech
+META @register_pattern(name:...)        declare a pattern in stdlib/patterns.tech format
+META @parallel_threshold(64)            min elements before THREAD fan-out pays off
+                                        (stdlib/scheduler.tech: sched_choose)
+META @target(gpu)                       mark a kernel body for the device-model GPU
+                                        (stdlib/gpu.tech launch path)
+META @module(name:X, provides:..., requires:...)
+META @load(after:mod)                   kernel module identity/dependencies +
+                                        load ordering (kernel/manifest.tech)
+```
 
 ## Example
 
@@ -265,17 +286,61 @@ port_out(port, byte)    x86 port write (outb)
 ```
 
 - On the **interpreters** (C machine + .tech VM) these hit a fake 64 KiB
-  RAM array and a 256-byte fake port array — deterministic and safe
-  (`poke_test.tech`).
+  RAM array and a 256-byte fake port array — deterministic and safe. The
+  kernel's drivers (`kernel/driver_vga.tech`, `driver_uart.tech`, …) run
+  against exactly this model under `make kernel-test`.
 - The **JIT (arch 1)** emits real `mov [addr],rax` / `mov rax,[addr]` and
-  `in al,dx` / `out dx,al` — this is how the TECH OS kernel talks to VGA
+  `in al,dx` / `out dx,al` — this is how a TECH OS kernel talks to VGA
   (0xB8000) and the COM1 UART (0x3F8) on bare metal.
-- **TECH OS** (`examples/os_kernel.tech`): the whole kernel is .tech,
-  compiled by the compiler and JIT, then booted under QEMU by
-  `bootstrap/stage0/oskernel.{S,c}` (flat multiboot raw image: header,
-  32-bit entry, long-mode switch, identity paging, `.incbin` of the JIT
-  blob). The kernel writes the VGA banner, drives COM1 through
-  `port_out`, runs a 10M-iteration stress loop, and reports via the OUT
-  stream; its last OUT value is the exit status (written to the
-  isa-debug-exit port by the stub → QEMU exit 85).
+- **TECH OS kernel** (`kernel/`): the modular kernel (12 .tech modules —
+  config, mm, core scheduler, syscall table, drivers, audit, manifest,
+  shell) boots on the machine model via `make kernel-test`, printing
+  `KERNEL BOOT: OK` over the UART/VGA model, with sha256-verified module
+  trust, capability-checked syscalls, checkpoint/rollback, and an audited
+  tamper response. The bare-metal path is `bootstrap/stage0/oskernel.{S,c}`
+  (multiboot stub: 32-bit entry, long-mode switch, identity paging,
+  `.incbin` of the JIT blob; isa-debug-exit status port) via
+  `make kernel-image` / `make qemu` on hosts with QEMU; upstream's
+  monolithic `examples/os_kernel.tech` demo was removed and is superseded
+  by `kernel/`.
 - AArch64/RISC-V JIT backends reject peek/poke/ports (v1; x86-only I/O).
+
+## Verified implementation semantics
+
+The following behaviors are part of the language contract — each one was
+root-caused against the reference implementation (`compiler.tech` +
+`vm.c`) and is exercised by the test battery. Code generators (the MCP
+passes, the NL frontend) rely on them.
+
+1. **Void builtins are statements, not expressions.** `save`, `print`,
+   `poke`, `port_out`, `buf_store`, `set_store`, `field_store`,
+   `buf_store_f`, `lock`, `unlock`, `fence` push no value. Using one in an
+   expression (e.g. `DECL x = save(a, b)`) silently miscompiles.
+2. **Division.** `/` always yields float; `////` is integer floor division;
+   `%` is C-style truncating remainder. Pass 3's constant folder never
+   folds `/`.
+3. **FLOW ranges.** `FLOW ...[a..b]` executes `b - a` iterations with `$i`
+   starting at **0**, not at `a`; `[a..a]` runs once. Frontends offset-loop
+   bodies with `($i + a)` when they need the source range's values.
+4. **Typed buffers are globals.** A local `buf<N, T>` DECL faults the C
+   machine; declare typed buffers at global scope. Untyped `buf<>` locals
+   work. **A parameter's declared element type decides its stride** — a
+   `buf<>` parameter reads byte-wise even when passed a `buf<N, int<64>>`;
+   declare element types in signatures (size N is unchecked).
+5. **Atomics address space.** `atomic_*`/`lock`/`fence` operate on
+   addresses `0..4095`, a slot space separate from globals (which start at
+   4096, 8 bytes per DECL in declaration order). Read a slot back with
+   `atomic_add(slot, 0)`.
+6. **IMPORT is single-level.** Nested imports are not reprocessed; modules
+   must be self-contained. For multi-level projects use
+   `./techc link main.tech out.tech` (the static linker in
+   `mcp/link.tech`), which flattens the dependency graph (dedupe + cycle
+   detection) into one compilable file.
+7. **Single-pass compiler: no forward function references.** Recursion
+   cycles are broken with runtime trampolines:
+   `call_fn(fn_id("name"), arg)` (builtins 41/52) — the mechanism behind
+   `ASYNC` stepping and `kernel/core.tech`.
+8. **OUT stream.** `YIELD` values are printed only at clean exit (lost on
+   crash — use `save()` checkpoints when debugging); strings print quoted;
+   bare `print` goes to a separate unquoted buffer. Program arguments after
+   the `.tbc` path are visible via `pargc`/`arg(i)`.

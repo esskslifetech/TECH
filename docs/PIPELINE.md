@@ -54,35 +54,65 @@ plus documented extensions, and the variable-length encoding.
 
 ```
 .tbc
-  -> jit.c (the machine's x86-64 backend, Phase A4)
-  -> .techbin   (TECHBIN container, arch 1 = x86-64)
+  -> jit.c (the machine's native backend, Phase A4)
+  -> .techbin   (TECHBIN container, arch 1 = x86-64, 2 = AArch64, 3 = RISC-V)
   -> native code executed directly (mmap + exec)
 ```
 
 `techc native <file.tech> -o out.techbin` compiles through the .tech
 compiler then JITs the integer core to x86-64; `techc runbin` runs it.
-Measured: ~11× faster than the C interpreter, 1500×+ faster than the
-.tech VM (see docs/PERFORMANCE.md). User function calls (recursion,
-locals, nested) are native too.
+`techc cross <file.tech> --arch 2|3` emits AArch64 / RISC-V blobs (all
+three share one instruction stream + type stack and produce identical
+`OUT` streams — `make test-cross`). The JIT compiles **pure computation
+with zero builtins**; any builtin call makes the blob bail to the
+interpreter with `builtin N unsupported` (the measured gap on the
+C-elimination path — see docs/BOOTSTRAP_EVOLUTION.md).
 
-## New phases (this build)
+## Implemented phases
 
 * **D1 — floats in the native JIT**: SSE2 arithmetic, sqrt, comparisons,
-  int↔float conversion, float globals + output. `fbench` (3M float ops):
-  63 ms native vs 543 ms C machine, byte-identical.
+  int↔float conversion, float globals + output (`examples/fbench.tech`).
 * **D2 — `PARALLEL FLOW` + `MATCH`**: new syntax, both verified.
 * **D3 — nested call-result typing**: `mkstr(strbuf(x))[i]` works.
-* **S3 — deterministic scheduler** (`stdlib/scheduler.tech`): EDF meets
-  every deadline, FIFO misses.
 * **N1 — networking**: `net_connect/net_send/net_recv/net_close` host
-  builtins; a .tech HTTP client fetched `200 OK` from a live server.
+  builtins; the distributed suite (`make test-dist`) runs two real TCP
+  nodes against them.
+* **S — super computation** (`stdlib/`): deterministic static work
+  partitioning (`scheduler.tech`, THREAD fan-out with race-free ownership),
+  memory pools/alignment (`mempool.tech`), device-model GPU
+  (`gpu.tech`), NUMA-tagged addressing (`numa.tech`), distributed
+  coordination (`distributed.tech`). Kernel process scheduling (RR and
+  EDF) lives in `kernel/core.tech`.
+* **Journaling filesystem** (`stdlib/fs.tech`, restored after upstream
+  removal): WAL with commit/rollback/redo — `make test-fs`.
 
-## Domain libraries (C2/C4)
+(Upstream once shipped `stdlib/finance.tech`, `stdlib/grid.tech`,
+`stdlib/async.tech` and `examples/domain_demo.tech`; they were deleted in
+the "research features removed" commit and are not part of the current
+tree — the stdlib file list in README.md is authoritative.)
+
+## The evolution pipeline (on top of the core)
 
 ```
-stdlib/finance.tech   fixed-point cents + hash-chained append-only ledger
-stdlib/grid.tech      2D grid, toroidal neighbors, heat-equation solver
+.tech source
+  -> Pass 2  mcp/pass2_patterns.tech    pattern-recognition annotation
+  -> Pass 3  mcp/pass3_optimize.tech    constant folding + propagation
+  -> (advise) mcp/pgo_advise.tech       .tpgo profiles -> hot/warm/cold
+  -> compiler.tech                      unchanged single-pass core
+  -> .tbc
+  -> (optional) techc link              multi-level IMPORT flattening
+  -> (optional) techc package           TECHPKG standalone native binary
 ```
 
-Used via `IMPORT` (Phase E). Verified in `examples/domain_demo.tech`:
-heat energy conserved to the exact total, ledger tamper detected.
+* **NL frontend**: `.txt` (TECH-Speak) -- `nlp/nl_parse.tech` -->
+  `.tech` -- the same core pipeline. `techc nl file.txt --run`.
+* **Comment-to-code**: `nlp/comment_expand.tech` expands action comments
+  (`# add 5 to acc`) into statements, leaves prose alone.
+* **Kernel**: `kernel/kernel_main.tech` compiles like any program
+  (`make kernel`) and boots under the model (`make kernel-test`);
+  `make qemu` targets the multiboot stub on QEMU hosts.
+
+Full per-item detail: `docs/EVOLUTION.md`. The semantic rules these
+passes obey (void builtins, `/` float, FLOW ranges, slots, IMPORT,
+trampolines) are the "Verified implementation semantics" section of
+`docs/LANGUAGE.md`.

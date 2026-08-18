@@ -31,19 +31,27 @@ compiler, the VM, the standard library, and every program are `.tech`.
 | component | what | language |
 |-----------|------|----------|
 | `bootstrap/stage0/compiler.c` | the seed: compiles the .tech compiler | C |
-| `bootstrap/stage0/vm.c` | the machine: interprets `.tbc` | C |
+| `bootstrap/stage0/vm.c` | the machine: interprets `.tbc` (with TECHPKG self-extracting packages) | C |
+| `bootstrap/stage0/jit.c` | 3-architecture native backend (x86-64 / AArch64 / RISC-V 64) | C |
 | `bootstrap/stage1/compiler.tech` | the compiler | TECH |
 | `bootstrap/stage1/vm.tech` | the VM | TECH |
 | `bootstrap/s1/*.tech` | bootstrap test programs | TECH |
-| `examples/*.tech`, `stdlib/mylib.tech` | core programs and library | TECH |
+| `stdlib/*.tech` | standard library (see below) | TECH |
+| `mcp/*.tech` | Super MCP compiler passes: pattern annotator, optimizer, PGO advisor, static linker | TECH |
+| `nlp/*.tech` | natural-language frontend (TECH-Speak → .tech) + comment-to-code | TECH |
+| `kernel/*.tech` | modular TECH OS kernel (12 modules) | TECH |
+| `examples/*.tech` | programs | TECH |
+| `tests/*.tech`, `tests/*.py` | verification fixtures and oracles | TECH/Python |
 
 ## Quickstart
 
 ```bash
-make build     # build the C seed + machine
-make demo      # compile + run examples/hello.tech through the .tech toolchain
-make test      # full verification (self-compilation determinism + tests)
-make native    # compile bench_int.tech to native x86-64 and run it
+make build      # build the C seed + machine
+make demo       # compile + run examples/hello.tech through the .tech toolchain
+make test       # bootstrap verification (self-compilation determinism)
+make test-all   # the full evolution battery: every suite below
+make native     # compile bench_int.tech to native x86-64 and run it
+make kernel-test# boot the modular TECH OS kernel on the machine model
 ```
 
 or by hand:
@@ -52,14 +60,20 @@ or by hand:
 ./techc compile examples/hello.tech -o build/hello.tbc
 ./techc run build/hello.tbc
 ./techc native examples/bench_int.tech -o build/bench_int.techbin   # native x86-64
-./techc runbin build/bench_int.techbin                             # run native
+./techc runbin build/bench_int.techbin                              # run native
+./techc cross examples/bench_int.tech --arch 2 -o b.techbin         # AArch64 / RISC-V
+./techc package examples/hello.tech -o build/hello.bin              # standalone native binary
+./techc nl tests/nl_program.txt --run                               # TECH-Speak → compile → run
+./techc link tests/link_demo/main.tech build/linked.tech            # multi-level static link
 ./techc selfcheck
 ```
 
 `techc` is a thin shell wrapper: `compile` runs the .tech compiler
 (`compiler.tech`) on the machine; `run` runs the .tech VM (`vm.tech`) on
-the machine; `native` JIT-compiles to native x86-64; `selfcheck` verifies
-the self-hosting chain.
+the machine; `native`/`cross` JIT-compile to native code; `nl` runs the
+natural-language frontend; `link` resolves nested IMPORTs; `package`
+appends a `.tbc` to the C machine as a self-extracting TECHPKG binary;
+`selfcheck` verifies the self-hosting chain.
 
 ## Self-hosting — deterministic and verified
 
@@ -116,24 +130,46 @@ for the bytecode format.
 
 ### Standard Library
 - `stdlib/mylib.tech` — core utility functions
-- File system, I/O, async scheduler
-- Memory-mapped files, DMA
+- `stdlib/fs.tech` — WAL journaling filesystem (commit/rollback/redo)
+- `stdlib/compress.tech` — LZSS metadata compression (bit-exact round-trip)
+- `stdlib/patterns.tech` — pattern registry (matmul / convolution / FFT / BFS)
+- `stdlib/pgo.tech` — profile-guided optimization: profiles → hot/warm/cold
+- `stdlib/scheduler.tech` — deterministic static work partitioning
+- `stdlib/mempool.tech` — memory pools, REGIONs, 64-byte alignment
+- `stdlib/gpu.tech` — device-model GPU (alloc/copy/launch/free)
+- `stdlib/numa.tech` — NUMA node-tagged addressing
+- `stdlib/distributed.tech` — distributed coordination over `net_*` sockets
+- `stdlib/nl_dict.tech` — TECH-Speak lexicon for the NL frontend
+- Memory-mapped files, DMA, raw I/O — machine builtins (see LANGUAGE.md)
 
 ## Verification
 
-Run `make test` to verify:
-1. Self-hosting (deterministic self-compilation)
-2. Byte-identical output across interpreter and VM
-3. Core language tests
-4. File system crash recovery
-5. Raw I/O operations
-6. Threading and atomics
+Every claim in this repository is checked by a deterministic target:
+
+| target | what it proves |
+|--------|----------------|
+| `make test` | self-hosting determinism: `s1 == s2 == s3`, .tech compiler ≡ C seed |
+| `make test-bootstrap` | C machine and .tech VM emit byte-identical output; golden seed sha256 |
+| `make test-cross` | identical `OUT` streams for the x86-64 / AArch64 / RISC-V JITs |
+| `make test-fs` | journaling FS: uncommitted txn rolls back, committed redoes (26 checks) |
+| `make test-compress` | LZSS round-trip byte-identical, embedded offsets correct |
+| `make test-mcp` | Pass 2 pattern annotation + Pass 3 constant folding (byte-identical) |
+| `make test-pgo` | PGO hot/warm/cold classification exact |
+| `make test-nl` | TECH-Speak → .tech: 11 expected outputs exact |
+| `make test-parallel` | THREAD-4 matmul ≡ sequential ≡ CALL_PATTERN (0 mismatches) |
+| `make test-mempool` / `make test-gpu` | pools/alignment; device-model GPU kernel map |
+| `make test-dist` | 2 real TCP nodes, merged result == closed form |
+| `make test-link` | multi-level static linking: dedupe + cycle-free merge |
+| `make kernel-test` | kernel boots → `KERNEL BOOT: OK`; module tamper detected + audited |
+| `make test-all` | all of the above |
 
 ## Documentation
 
 - [LANGUAGE.md](docs/LANGUAGE.md) — Language specification
 - [FORMATS.md](docs/FORMATS.md) — Bytecode and binary formats
 - [PIPELINE.md](docs/PIPELINE.md) — Compiler pipeline details
+- [EVOLUTION.md](docs/EVOLUTION.md) — Evolution plan: module map, status matrix, machine contracts
+- [BOOTSTRAP_EVOLUTION.md](docs/BOOTSTRAP_EVOLUTION.md) — C-elimination path and golden-seed chain
 
 ## The Evolution Platform (executed 2026-08)
 

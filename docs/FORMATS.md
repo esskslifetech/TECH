@@ -78,6 +78,32 @@ with `./techc runbin out.techbin` and arch-2/3 blobs with the
 cross-compiled runner `bootstrap/stage0/runblob.c` under `qemu-aarch64` /
 `qemu-riscv64`.
 
+## Packaged binary (TECHPKG trailer)
+
+A **TECHPKG** is a self-extracting standalone native binary: the C machine
+with a `.tbc` payload appended, plus a two-field trailer so the runtime can
+find it:
+
+```
+[ machine runtime bytes        ]  bootstrap/stage0/vm, unmodified base
+[ .tbc payload                 ]  the compiled program (container above)
+[ payload length — u64 LE      ]
+[ "TECHPKG\0" — 8-byte magic   ]  trailer is read from END of file
+```
+
+Produce with `./techc package file.tech -o app`; run as `./app` (no VM on
+the command line). When the machine starts with **no program argument** it
+reads its own executable (`/proc/self/exe`), checks for the magic at the
+tail, and executes the embedded `.tbc`; with an argument it behaves exactly
+like the plain interpreter, so old flows (`vm file.tbc`) are unaffected.
+Any extra command-line arguments after the binary's own name are still
+forwarded to the program via `pargc`/`arg(i)`.
+
+This is the Phase-C delivery vehicle: it eliminates the separate VM
+*invocation* from the distribution path today, while
+`docs/BOOTSTRAP_EVOLUTION.md` tracks replacing the embedded C runtime
+itself (golden-seed chain, JIT builtin runtime).
+
 ## Pattern table
 
 Each entry: `name`, `params` (a self-describing value encoding: null / bool /
