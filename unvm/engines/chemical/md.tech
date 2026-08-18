@@ -1,0 +1,156 @@
+# ============================================================================
+# unvm/engines/chemical/md.tech — U2.2: Lennard-Jones molecular dynamics
+#
+# NVE molecular dynamics in 2D: Lennard-Jones pair forces under minimum-image
+# periodic boundaries, velocity Verlet integration on a 4x2 lattice spaced at
+# 9/8 (exact binary, close to the LJ minimum at 2^(1/6)). Zero-total-momentum
+# initial velocities. Certificates: total-energy drift and momentum
+# conservation — the physics content of a force-field run.
+# ============================================================================
+
+DECL g_md_n   : int<64> = 8
+DECL g_md_x   : buf<16, float<64>> = null
+DECL g_md_y   : buf<16, float<64>> = null
+DECL g_md_vx  : buf<16, float<64>> = null
+DECL g_md_vy  : buf<16, float<64>> = null
+DECL g_md_ax  : buf<16, float<64>> = null
+DECL g_md_ay  : buf<16, float<64>> = null
+DECL g_md_lx  : float<64> = 4.5
+DECL g_md_ly  : float<64> = 2.25
+
+# round-half-away-from-zero for floats (minimum image needs nearest int)
+FUNC md_round(f : float<64>) : float<64> {
+    IF f >= 0.0 {
+        DECL i : int<64> = (f + 0.5) //// 1
+        RETURN i
+    }
+    DECL j : int<64> = ((0.0 - f) + 0.5) //// 1
+    RETURN 0.0 - j
+}
+
+# 4x2 lattice at 9/8 spacing; counter-rotating zero-sum velocities
+FUNC md_init() {
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        g_md_x[i] = (i % 4) * 1.125 + 0.5625
+        g_md_y[i] = (i //// 4) * 1.125 + 0.5625
+        IF i % 2 == 0 {
+            g_md_vx[i] = 0.35
+            g_md_vy[i] = 0.0 - 0.35
+        }
+        ELSE {
+            g_md_vx[i] = 0.0 - 0.35
+            g_md_vy[i] = 0.35
+        }
+        i = i + 1
+    }
+}
+
+# minimum-image displacement pair for i,j -> stored in globals below
+DECL g_md_dx : float<64> = 0.0
+DECL g_md_dy : float<64> = 0.0
+
+FUNC md_image(i : int<64>, j : int<64>) {
+    g_md_dx = g_md_x[j] - g_md_x[i]
+    g_md_dy = g_md_y[j] - g_md_y[i]
+    g_md_dx = g_md_dx - g_md_lx * md_round(g_md_dx / g_md_lx)
+    g_md_dy = g_md_dy - g_md_ly * md_round(g_md_dy / g_md_ly)
+}
+
+# accelerations from LJ forces: f = 24 (2 r^-12 - r^-6) rhat / r
+FUNC md_forces() {
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        g_md_ax[i] = 0.0
+        g_md_ay[i] = 0.0
+        i = i + 1
+    }
+    i = 0
+    WHILE i < 8 {
+        DECL j : int<64> = i + 1
+        WHILE j < 8 {
+            md_image(i, j)
+            DECL r2 : float<64> = g_md_dx * g_md_dx + g_md_dy * g_md_dy
+            DECL ir2 : float<64> = 1.0 / r2
+            DECL ir6 : float<64> = ir2 * ir2 * ir2
+            DECL fs : float<64> = 24.0 * (2.0 * ir6 * ir6 - ir6) * ir2
+            g_md_ax[i] = g_md_ax[i] - fs * g_md_dx
+            g_md_ay[i] = g_md_ay[i] - fs * g_md_dy
+            g_md_ax[j] = g_md_ax[j] + fs * g_md_dx
+            g_md_ay[j] = g_md_ay[j] + fs * g_md_dy
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+FUNC md_ke() : float<64> {
+    DECL s : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        s = s + 0.5 * (g_md_vx[i] * g_md_vx[i] + g_md_vy[i] * g_md_vy[i])
+        i = i + 1
+    }
+    RETURN s
+}
+
+FUNC md_pe() : float<64> {
+    DECL s : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        DECL j : int<64> = i + 1
+        WHILE j < 8 {
+            md_image(i, j)
+            DECL r2 : float<64> = g_md_dx * g_md_dx + g_md_dy * g_md_dy
+            DECL ir2 : float<64> = 1.0 / r2
+            DECL ir6 : float<64> = ir2 * ir2 * ir2
+            s = s + 4.0 * (ir6 * ir6 - ir6)
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN s
+}
+
+FUNC md_momx() : float<64> {
+    DECL s : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        s = s + g_md_vx[i]
+        i = i + 1
+    }
+    RETURN s
+}
+
+# one velocity Verlet step
+FUNC md_step(dt : float<64>,
+             aox : buf<16, float<64>>, aoy : buf<16, float<64>>) {
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        g_md_x[i] = g_md_x[i] + g_md_vx[i] * dt + 0.5 * g_md_ax[i] * dt * dt
+        g_md_y[i] = g_md_y[i] + g_md_vy[i] * dt + 0.5 * g_md_ay[i] * dt * dt
+        aox[i] = g_md_ax[i]
+        aoy[i] = g_md_ay[i]
+        i = i + 1
+    }
+    md_forces()
+    i = 0
+    WHILE i < 8 {
+        g_md_vx[i] = g_md_vx[i] + 0.5 * (aox[i] + g_md_ax[i]) * dt
+        g_md_vy[i] = g_md_vy[i] + 0.5 * (aoy[i] + g_md_ay[i]) * dt
+        i = i + 1
+    }
+}
+
+# module-owned old-acceleration scratch (typed buffers must be global)
+DECL g_md_ao_x : buf<16, float<64>> = null
+DECL g_md_ao_y : buf<16, float<64>> = null
+
+FUNC md_run(dt : float<64>, steps : int<64>) {
+    md_forces()
+    DECL s : int<64> = 0
+    WHILE s < steps {
+        md_step(dt, g_md_ao_x, g_md_ao_y)
+        s = s + 1
+    }
+}

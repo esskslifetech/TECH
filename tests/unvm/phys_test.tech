@@ -1,0 +1,32 @@
+# tests/unvm/phys_test.tech — U2.3 orbit: E/L conservation + analytic phase
+IMPORT unvm/engines/physics/nbody.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+DECL e0 : float<64> = nb_energy()          # -0.5 exactly for circular orbit
+DECL l0 : float<64> = nb_angmom()          # 1.0 exactly
+YIELD cert_bound(601, m3(e0), 0 - 500, 1)
+YIELD cert_bound(602, m3(l0), 1000, 1)
+
+# integrate ~one period (t = 6.4 = 2pi + 0.1168)
+nb_run(0.0004, 16000)
+
+DECL de : int<64> = m3(nb_energy() - e0)
+IF de < 0 { de = 0 - de }
+YIELD cert_bound(603, de, 0, 1)
+
+DECL dl : int<64> = m3(nb_angmom() - l0)
+IF dl < 0 { dl = 0 - dl }
+YIELD cert_bound(604, dl, 0, 1)
+
+# analytic position at t = 6.4: (cos 6.4, sin 6.4) = (0.993185, 0.116549)
+YIELD cert_bound(605, m3(g_nb_x), 993, 8)
+YIELD cert_bound(606, m3(g_nb_y), 117, 8)
+
+YIELD cert_fails()
+YIELD cert_verify()

@@ -1,0 +1,139 @@
+# ============================================================================
+# unvm/engines/ai/autodiff.tech — U2.4: reverse-mode automatic differentiation
+#
+# A computation IS its graph (Level-3 UCG graph transformation): forward
+# tape records const/var/add/sub/mul/sin, backward sweep accumulates
+# gradients. Gradient checks in the suite run against closed-form partials;
+# the training-loop check converges linear regression to the normal-equation
+# answer, proving backprop-through-UCG end to end.
+#
+# Kinds: 0 const, 1 var, 2 add, 3 sub, 4 mul, 5 sin.
+# ============================================================================
+
+DECL g_ad_k : buf<512, int<64>> = null
+DECL g_ad_l : buf<512, int<64>> = null
+DECL g_ad_r : buf<512, int<64>> = null
+DECL g_ad_v : buf<512, float<64>> = null
+DECL g_ad_g : buf<512, float<64>> = null
+DECL g_ad_n : int<64> = 0
+
+FUNC ad_reset() {
+    g_ad_n = 0
+}
+
+FUNC ad_node(k : int<64>, l : int<64>, r : int<64>) : int<64> {
+    g_ad_k[g_ad_n] = k
+    g_ad_l[g_ad_n] = l
+    g_ad_r[g_ad_n] = r
+    g_ad_n = g_ad_n + 1
+    RETURN g_ad_n - 1
+}
+
+FUNC ad_const(v : float<64>) : int<64> {
+    DECL id : int<64> = ad_node(0, 0, 0)
+    g_ad_v[id] = v
+    RETURN id
+}
+
+FUNC ad_var(v : float<64>) : int<64> {
+    DECL id : int<64> = ad_node(1, 0, 0)
+    g_ad_v[id] = v
+    RETURN id
+}
+
+FUNC ad_add(a : int<64>, b : int<64>) : int<64> {
+    RETURN ad_node(2, a, b)
+}
+
+FUNC ad_sub(a : int<64>, b : int<64>) : int<64> {
+    RETURN ad_node(3, a, b)
+}
+
+FUNC ad_mul(a : int<64>, b : int<64>) : int<64> {
+    RETURN ad_node(4, a, b)
+}
+
+FUNC ad_sin(a : int<64>) : int<64> {
+    RETURN ad_node(5, a, 0)
+}
+
+# forward: children first (ids ordered), one pass
+FUNC ad_forward(root : int<64>) : float<64> {
+    DECL i : int<64> = 0
+    WHILE i <= root {
+        DECL k : int<64> = g_ad_k[i]
+        IF k == 2 { g_ad_v[i] = g_ad_v[g_ad_l[i]] + g_ad_v[g_ad_r[i]] }
+        IF k == 3 { g_ad_v[i] = g_ad_v[g_ad_l[i]] - g_ad_v[g_ad_r[i]] }
+        IF k == 4 { g_ad_v[i] = g_ad_v[g_ad_l[i]] * g_ad_v[g_ad_r[i]] }
+        IF k == 5 { g_ad_v[i] = sin(g_ad_v[g_ad_l[i]]) }
+        i = i + 1
+    }
+    RETURN g_ad_v[root]
+}
+
+# backward: seed root with 1, sweep in reverse id order
+FUNC ad_backward(root : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i <= root {
+        g_ad_g[i] = 0.0
+        i = i + 1
+    }
+    g_ad_g[root] = 1.0
+    i = root
+    WHILE i >= 0 {
+        DECL k : int<64> = g_ad_k[i]
+        DECL gi : float<64> = g_ad_g[i]
+        IF k == 2 {
+            g_ad_g[g_ad_l[i]] = g_ad_g[g_ad_l[i]] + gi
+            g_ad_g[g_ad_r[i]] = g_ad_g[g_ad_r[i]] + gi
+        }
+        IF k == 3 {
+            g_ad_g[g_ad_l[i]] = g_ad_g[g_ad_l[i]] + gi
+            g_ad_g[g_ad_r[i]] = g_ad_g[g_ad_r[i]] - gi
+        }
+        IF k == 4 {
+            g_ad_g[g_ad_l[i]] = g_ad_g[g_ad_l[i]] + gi * g_ad_v[g_ad_r[i]]
+            g_ad_g[g_ad_r[i]] = g_ad_g[g_ad_r[i]] + gi * g_ad_v[g_ad_l[i]]
+        }
+        IF k == 5 {
+            g_ad_g[g_ad_l[i]] = g_ad_g[g_ad_l[i]] + gi * cos(g_ad_v[g_ad_l[i]])
+        }
+        i = i - 1
+    }
+}
+
+FUNC ad_grad(id : int<64>) : float<64> {
+    RETURN g_ad_g[id]
+}
+
+# ---- training: one gradient step on linear regression y ~ w x + b ---------
+# Six noiseless points (x, y) with y = 3x + 7 baked in; loss = sum (pred-y)^2
+DECL g_tr_w : float<64> = 0.0
+DECL g_tr_b : float<64> = 0.0
+
+FUNC tr_data_x(i : int<64>) : float<64> {
+    RETURN i
+}
+
+FUNC tr_data_y(i : int<64>) : float<64> {
+    RETURN 3.0 * i + 7.0
+}
+
+# build the loss graph, forward+backward, apply one SGD step (lr scaled by 1/6)
+FUNC tr_step(lr : float<64>) {
+    ad_reset()
+    DECL w : int<64> = ad_var(g_tr_w)
+    DECL b : int<64> = ad_var(g_tr_b)
+    DECL total : int<64> = ad_const(0.0)
+    DECL i : int<64> = 0
+    WHILE i < 6 {
+        DECL pred : int<64> = ad_add(ad_mul(w, ad_const(tr_data_x(i))), b)
+        DECL err : int<64> = ad_sub(pred, ad_const(tr_data_y(i)))
+        total = ad_add(total, ad_mul(err, err))
+        i = i + 1
+    }
+    ad_forward(total)
+    ad_backward(total)
+    g_tr_w = g_tr_w - (lr / 6.0) * g_ad_g[w]
+    g_tr_b = g_tr_b - (lr / 6.0) * g_ad_g[b]
+}

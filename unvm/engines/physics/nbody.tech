@@ -1,0 +1,43 @@
+# ============================================================================
+# unvm/engines/physics/nbody.tech — U2.3: gravitational N-body (2-body orbit)
+#
+# Central-force circular orbit: G*M = 1, r = 1, v = 1 (period = 2 pi).
+# Symplectic (semi-implicit Euler) kick-drift: bounded energy error, exact
+# angular-momentum structure. Certificates: energy drift, L conservation,
+# end-of-run phase against the analytic position (cos t, sin t).
+# ============================================================================
+
+DECL g_nb_x  : float<64> = 1.0
+DECL g_nb_y  : float<64> = 0.0
+DECL g_nb_vx : float<64> = 0.0
+DECL g_nb_vy : float<64> = 1.0
+DECL g_nb_gm : float<64> = 1.0
+
+FUNC nb_energy() : float<64> {
+    DECL r : float<64> = sqrt(g_nb_x * g_nb_x + g_nb_y * g_nb_y)
+    RETURN 0.5 * (g_nb_vx * g_nb_vx + g_nb_vy * g_nb_vy) - g_nb_gm / r
+}
+
+FUNC nb_angmom() : float<64> {
+    RETURN g_nb_x * g_nb_vy - g_nb_y * g_nb_vx
+}
+
+FUNC nb_step(dt : float<64>) {
+    # kick: v += a dt, a = -GM rvec / r^3
+    DECL r2 : float<64> = g_nb_x * g_nb_x + g_nb_y * g_nb_y
+    DECL r3 : float<64> = r2 * sqrt(r2)
+    DECL s : float<64> = 0.0 - g_nb_gm / r3
+    g_nb_vx = g_nb_vx + s * g_nb_x * dt
+    g_nb_vy = g_nb_vy + s * g_nb_y * dt
+    # drift
+    g_nb_x = g_nb_x + g_nb_vx * dt
+    g_nb_y = g_nb_y + g_nb_vy * dt
+}
+
+FUNC nb_run(dt : float<64>, steps : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < steps {
+        nb_step(dt)
+        i = i + 1
+    }
+}

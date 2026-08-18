@@ -1,0 +1,33 @@
+# tests/unvm/chem_test.tech — U2.2 MD: energy drift + momentum conservation
+IMPORT unvm/engines/chemical/md.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+md_init()
+DECL e0 : float<64> = md_ke() + md_pe()
+md_run(0.002, 600)
+DECL e1 : float<64> = md_ke() + md_pe()
+
+# NVE: total energy drift stays small over 600 velocity-Verlet steps
+DECL drift : int<64> = m3(e1 - e0)
+IF drift < 0 { drift = 0 - drift }
+YIELD cert_bound(501, drift, 0, 4)
+
+# total momentum conserved (initial sum is exactly zero)
+DECL px : int<64> = m3(md_momx())
+IF px < 0 { px = 0 - px }
+YIELD cert_bound(502, px, 0, 2)
+
+# sanity: kinetic energy stays positive and bounded
+DECL ke : int<64> = m3(md_ke())
+DECL kpos : int<64> = 0
+IF ke > 0 { kpos = 1 }
+YIELD cert_bound(503, kpos, 1, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

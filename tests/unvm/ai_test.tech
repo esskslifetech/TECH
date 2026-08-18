@@ -1,0 +1,44 @@
+# tests/unvm/ai_test.tech — U2.4 autodiff gradient checks + training converges
+IMPORT unvm/engines/ai/autodiff.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+cert_clear()
+
+# f = x^2 * y at (3,4): df/dx = 2xy = 24, df/dy = x^2 = 9 (exact)
+ad_reset()
+DECL x : int<64> = ad_var(3.0)
+DECL y : int<64> = ad_var(4.0)
+DECL f : int<64> = ad_mul(ad_mul(x, x), y)
+DECL fv : float<64> = ad_forward(f)
+ad_backward(f)
+YIELD cert_bound(401, m3(fv), 36000, 1)
+YIELD cert_bound(402, m3(ad_grad(x)), 24000, 1)
+YIELD cert_bound(403, m3(ad_grad(y)), 9000, 1)
+
+# f = sin(x)*y at (0.5, 3): fx = cos(0.5)*3 = 2.632748, fy = sin(0.5)
+ad_reset()
+DECL x2 : int<64> = ad_var(0.5)
+DECL y2 : int<64> = ad_var(3.0)
+DECL f2 : int<64> = ad_mul(ad_sin(x2), y2)
+ad_forward(f2)
+ad_backward(f2)
+YIELD cert_bound(404, m3(ad_grad(x2)), 2633, 2)
+YIELD cert_bound(405, m3(ad_grad(y2)), 479, 2)
+
+# training: linear regression on y = 3x + 7 converges to the
+# normal-equation solution via backprop-through-UCG
+DECL it : int<64> = 0
+WHILE it < 9000 {
+    tr_step(0.05)
+    it = it + 1
+}
+YIELD cert_bound(406, m3(g_tr_w), 3000, 20)
+YIELD cert_bound(407, m3(g_tr_b), 7000, 30)
+
+YIELD cert_fails()
+YIELD cert_verify()
