@@ -1,0 +1,7 @@
+# hello.tech — the minimal TECH program.
+#
+# One DECL + one YIELD. Compiles to a ~1.2 KB .tbc, runs on the .tech VM
+# (bootstrap/stage1/vm.tech, compiled by the self-hosted compiler).
+
+DECL msg : str<utf8> = "Hello, TECH"
+YIELD msg

@@ -1,0 +1,5 @@
+YIELD 1.5 + 2.25
+YIELD 3.0 * 4.5
+YIELD 10.0 / 4.0
+YIELD sqrt(16.0)
+YIELD 2.5 > 2.0

@@ -1,0 +1,27 @@
+# callfn_test.tech — dynamic function call builtin (D2: call_fn(id, arg))
+#
+# call_fn(fid, x) invokes user function #fid (0-based declaration order)
+# with one argument at runtime. This is the primitive that lets a .tech
+# scheduler dispatch tasks by id (used by ASYNC coroutines).
+
+FUNC double_it(x : int<64>) : int<64> {
+    RETURN x * 2
+}
+
+FUNC square_it(x : int<64>) : int<64> {
+    RETURN x * x
+}
+
+FUNC fact_dyn(n : int<64>) : int<64> {
+    IF n <= 1 {
+        RETURN 1
+    }
+    # dynamic self-call: fact_dyn is the 3rd declared function (id 2)
+    RETURN n * call_fn(2, n - 1)
+}
+
+# ids (declaration order): double_it=0, square_it=1, fact_dyn=2
+YIELD call_fn(0, 21)      # 42
+YIELD call_fn(1, 9)       # 81
+YIELD call_fn(0, call_fn(1, 4))   # double(square(4)) = 32
+YIELD call_fn(2, 6)       # fact_dyn(6) = 720

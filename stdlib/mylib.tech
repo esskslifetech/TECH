@@ -1,0 +1,24 @@
+# stdlib/mylib.tech — an importable TECH library (Phase E).
+# Used via:  IMPORT stdlib/mylib
+# Library code only (no top-level YIELDs that should not run on import).
+
+DECL answer : int<64> = 42
+
+# triangular number: tri(n) = 0+1+...+n
+FUNC tri(n : int<64>) : int<64> {
+    DECL s : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i <= n {
+        s = s + i
+        i = i + 1
+    }
+    RETURN s
+}
+
+# is_even
+FUNC is_even(n : int<64>) : int<64> {
+    IF (n & 1) == 0 {
+        RETURN 1
+    }
+    RETURN 0
+}

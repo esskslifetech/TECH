@@ -1,0 +1,29 @@
+# s1demo.tech — bootstrap-subset (S1) demo: functions, while, if.
+# S1 has no data<>, no patterns: loops are runtime counted loops.
+
+FUNC fact(n : int<64>) : int<64> {
+    IF n <= 1 {
+        RETURN 1
+    } ELSE {
+        RETURN n * fact(n - 1)
+    }
+    RETURN 0
+}
+
+FUNC fibw(n : int<64>) : int<64> {
+    DECL a : int<64> = 0
+    DECL b : int<64> = 1
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL t : int<64> = a + b
+        a = b
+        b = t
+        i += 1
+    }
+    RETURN a
+}
+
+DECL n : int<32> = 10
+
+YIELD fact(n)
+YIELD fibw(n)

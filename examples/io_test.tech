@@ -1,0 +1,70 @@
+# io_test.tech — S2: raw I/O (mmap / ioport / DMA / interrupts).
+#
+#   mmap(path, mode) -> slot           memory-map a file (0=read, 1=write,
+#                                      2=read-write); returns a slot 0..15
+#   mmap_buf(slot) -> buf<>            the mapped buffer (byte-addressable)
+#   msync(slot) -> 0/-1                flush the buffer back to its file
+#   dma_transfer(src, dst, n) -> n     bulk copy between mapped slots
+#   ioport_read(port) -> val           I/O port read
+#   ioport_write(port, val) -> 0       I/O port write
+#   interrupt_register(irq, name) ->1  register a handler function by name
+#   interrupt_raise(irq) -> result     invoke the handler synchronously
+#   fn_id(name) -> id                  runtime id of a function by name
+#
+# Port map: 0 STATUS (bit0 dma busy, bit1 dma done; read clears done),
+# 4 CMD (0x01 start DMA, 0x02 raise IRQ 7), 8 DMA_SRC slot, 12 DMA_DST,
+# 16 DMA_LEN, 20 DMA_ERR.
+#
+# All outputs deterministic; C machine == .tech VM byte-identical.
+
+DECL irq_count : int<64> = 0
+
+FUNC on_irq(n : int<64>) : int<64> {
+    irq_count = irq_count + 1
+    RETURN n * 10
+}
+
+# ---- part 1: mmap + msync persistence ----
+DECL s1 : int<64> = mmap(strbuf("build/mem_a.bin"), 2)
+YIELD s1                          # 0
+DECL b1 : buf<> = mmap_buf(s1)
+b1[0] = 72
+b1[1] = 73                        # "HI"
+YIELD msync(s1)                   # 0
+DECL chk : buf<> = load(strbuf("build/mem_a.bin"))
+YIELD chk[0]                      # 72
+YIELD chk[1]                      # 73
+
+# ---- part 2: DMA between mapped slots ----
+DECL s2 : int<64> = mmap(strbuf("build/mem_b.bin"), 2)
+DECL s3 : int<64> = mmap(strbuf("build/mem_c.bin"), 2)
+DECL b2 : buf<> = mmap_buf(s2)
+b2[0] = 65
+b2[1] = 66
+b2[2] = 67                        # "ABC"
+YIELD dma_transfer(s2, s3, 3)     # 3
+DECL b3 : buf<> = mmap_buf(s3)
+YIELD b3[0]                       # 65
+YIELD b3[2]                       # 67
+YIELD b3[1]                       # 66
+
+# ---- part 3: DMA controller via I/O ports ----
+ioport_write(8, s2)               # DMA_SRC
+ioport_write(12, s3)              # DMA_DST
+ioport_write(16, 3)               # DMA_LEN
+YIELD ioport_write(4, 1)          # 0 (start DMA)
+YIELD ioport_read(0) & 2          # 2 (done bit)
+YIELD mmap_buf(s3)[0]             # 65 (copied again)
+YIELD ioport_write(20, 0)         # 0
+YIELD ioport_read(20)             # 0 (no error)
+
+# ---- part 4: interrupts ----
+YIELD fn_id(strbuf("on_irq"))     # >= 0 (function id)
+YIELD interrupt_register(7, strbuf("on_irq"))   # 1
+YIELD interrupt_raise(7)          # 70 (handler returns 7*10)
+YIELD irq_count                   # 1
+YIELD interrupt_raise(9)          # 0 (no handler for irq 9)
+YIELD ioport_write(4, 2)          # 70 (CMD raises IRQ 7; result returned)
+YIELD irq_count                   # 2
+YIELD fn_id(strbuf("nope"))       # -1
+YIELD interrupt_register(9, strbuf("nope"))     # 0 (unknown function)

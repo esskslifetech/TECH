@@ -1,0 +1,13 @@
+# A2: data<...> structured types + field ops
+DECL p : data<x:int<64>, y:int<64>, name:str<utf8>, buf:buf<64, int<64>>> = null
+YIELD p.x
+YIELD p.y
+p.x = 30
+p.y = 40
+YIELD p.x + p.y
+p.buf[0] = 65
+p.buf[1] = 66
+YIELD p.buf[0]
+YIELD p.buf[1]
+p.x += 5
+YIELD p.x

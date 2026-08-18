@@ -1,0 +1,21 @@
+# D1: float-heavy workload (JIT-compatible: floats + loops + globals)
+DECL pi : float<64> = 3.141592653589793
+DECL sum : float<64> = 0.0
+DECL i : int<64> = 0
+WHILE i < 2000000 {
+    DECL x : float<64> = (i % 100) + 0.5
+    sum = sum + (x * pi) / 1.5
+    sum = sum - (x * 0.25)
+    IF sum > 1000000000.0 {
+        sum = 0.0
+    }
+    i = i + 1
+}
+YIELD sum
+DECL s2 : float<64> = 0.0
+FLOW f ...[0..1000000] {
+    s2 += ($i * 0.001) * pi
+}
+YIELD s2
+YIELD sqrt(2.0)
+YIELD 1.5 > 1.499999 && 3.0 < 3.000001

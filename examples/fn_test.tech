@@ -1,0 +1,30 @@
+# fn_test.tech — user function calls natively (recursion, locals, globals)
+FUNC fact(n : int<64>) : int<64> {
+    IF n <= 1 {
+        RETURN 1
+    }
+    RETURN n * fact(n - 1)
+}
+FUNC fib(n : int<64>) : int<64> {
+    DECL a : int<64> = 0
+    DECL b : int<64> = 1
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL t : int<64> = a + b
+        a = b
+        b = t
+        i = i + 1
+    }
+    RETURN a
+}
+FUNC add3(x : int<64>, y : int<64>, z : int<64>) : int<64> {
+    RETURN x + y + z
+}
+FUNC apply(f : int<64>) : int<64> {
+    RETURN f * 10
+}
+YIELD fact(10)
+YIELD fib(20)
+YIELD add3(1, 2, 3)
+YIELD apply(fact(5))
+YIELD fact(fib(8))

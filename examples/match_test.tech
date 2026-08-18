@@ -1,0 +1,29 @@
+# D2: MATCH statement (desugared to IF/ELSE IF) + PARALLEL FLOW
+FUNC classify(x : int<64>) : int<64> {
+    MATCH x {
+        CASE 0 {
+            RETURN 100
+        }
+        CASE 1 {
+            RETURN 200
+        }
+        CASE 7 {
+            RETURN 300
+        }
+        ELSE {
+            RETURN 400
+        }
+    }
+}
+YIELD classify(0)
+YIELD classify(1)
+YIELD classify(7)
+YIELD classify(3)
+YIELD classify(99)
+
+# PARALLEL FLOW == FLOW (identical output)
+DECL s : int<64> = 0
+PARALLEL FLOW pf ...[0..10] {
+    s += $i
+}
+YIELD s

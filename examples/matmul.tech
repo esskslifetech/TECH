@@ -1,0 +1,61 @@
+# matmul.tech — pattern recognition replicated in .tech.
+#
+# The compiler recognizes this FLOW as a matrix multiply
+#     C[$i*N+$j] += A[$i*N+$k] * B[$k*N+$j]     (3 dims, 0..N, +=)
+# and emits a single CALL_PATTERN instruction instead of a 3-level loop.
+# The pattern table records semantic_ops = 5*N^3. The VMs (vm.c and
+# vm.tech) execute the pattern natively. A 2-dim FLOW is not a pattern,
+# so it still compiles to counted loops — both paths are exercised here.
+
+META @optimize(pattern:matmul)
+
+DECL N : int<64> = 16
+DECL A : buf<2048, int<64>> = null
+DECL B : buf<2048, int<64>> = null
+DECL C : buf<2048, int<64>> = null
+
+# A[i][j] = i*N + j + 1 ; B[i][j] = (i*N + j) % 7 + 1   (plain counted loops)
+FLOW fillA ...[0..N, 0..N] {
+    A[$i * N + $j] = $i * N + $j + 1
+}
+FLOW fillB ...[0..N, 0..N] {
+    B[$i * N + $j] = (($i * N + $j) % 7) + 1
+}
+
+# recognized as matmul pattern -> CALL_PATTERN (not a counted loop)
+FLOW mm ...[0..N, 0..N, 0..N] {
+    C[$i * N + $j] += A[$i * N + $k] * B[$k * N + $j]
+}
+
+# brute-force reference (independent counted loops) for verification
+DECL R : buf<2048, int<64>> = null
+FLOW ref ...[0..N, 0..N, 0..N] {
+    R[$i * N + $j] += A[$i * N + $k] * B[$k * N + $j]
+}
+
+# verify all N*N entries
+DECL bad : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < N * N {
+    IF C[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+
+YIELD "pattern matmul: CALL_PATTERN emitted, semantic ops = 5*N^3"
+YIELD 5 * N * N * N
+YIELD "mismatches vs brute-force reference:"
+YIELD bad
+YIELD "C[0] C[N-1] C[N*N-1] (via pattern):"
+YIELD C[0]
+YIELD C[N - 1]
+YIELD C[N * N - 1]
+YIELD "sum of all C (sanity):"
+DECL tot : int<64> = 0
+DECL j : int<64> = 0
+WHILE j < N * N {
+    tot = tot + C[j]
+    j = j + 1
+}
+YIELD tot

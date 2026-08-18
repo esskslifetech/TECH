@@ -1,0 +1,21 @@
+# dce_test.tech — dead-code elimination test (A1)
+# default @elim(safe): the store of `dead` (never read) must vanish;
+# `IF 0` must be folded away; `used` and `kept` must survive.
+
+DECL dead : int<64> = 42          # never read -> store eliminated
+DECL used : int<64> = 7           # read -> kept
+DECL kept : int<64> = 3           # read only in the folded-away branch? no, read below
+DECL pure : int<64> = 100         # compile-time only (FLOW bound) -> store eliminated
+DECL flag : int<64> = 0           # const-false condition
+
+FLOW fill ...[0..pure] {
+    kept += $i
+}
+
+IF flag == 1 {
+    YIELD 999                     # dead branch
+} ELSE {
+    YIELD used * 2
+}
+
+YIELD kept

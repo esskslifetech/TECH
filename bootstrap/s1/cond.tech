@@ -1,0 +1,29 @@
+# cond.tech — S1: nested conditionals, else-if chains, logical ops.
+
+FUNC classify(x : int<64>) : int<64> {
+    IF x < 0 {
+        RETURN 1
+    } ELSE IF x == 0 {
+        RETURN 2
+    } ELSE IF x < 10 {
+        RETURN 3
+    } ELSE {
+        RETURN 4
+    }
+    RETURN 0
+}
+
+DECL a : int<64> = classify(-5)
+DECL b : int<64> = classify(0)
+DECL c : int<64> = classify(7)
+DECL d : int<64> = classify(100)
+DECL e : int<64> = 1
+DECL f : int<64> = 0
+
+DECL g : int<64> = (e && f) || (e && !f)
+
+YIELD a
+YIELD b
+YIELD c
+YIELD d
+YIELD g

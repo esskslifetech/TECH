@@ -1,0 +1,3786 @@
+META @elim(none)
+DECL src : buf<> = null
+DECL srcn : int<64> = 0
+DECL p : int<64> = 0
+DECL errc : int<64> = 0
+DECL lastend : int<64> = 0
+DECL ceok : int<64> = 1
+DECL cur_nd : int<64> = 0
+DECL tk : set<int<64>> = null
+DECL ta : set<int<64>> = null
+DECL tb : set<int<64>> = null
+DECL tf : set<int<64>> = null
+DECL nt : int<64> = 0
+DECL spool : buf<> = null
+DECL plen : int<64> = 0
+DECL ct : set<int<64>> = null
+DECL civ : set<int<64>> = null
+DECL css : set<int<64>> = null
+DECL csl : set<int<64>> = null
+DECL ncp : int<64> = 0
+DECL sy_ns : set<int<64>> = null
+DECL sy_nl : set<int<64>> = null
+DECL sy_ad : set<int<64>> = null
+DECL sy_ts : set<int<64>> = null
+DECL sy_tl : set<int<64>> = null
+DECL nsym : int<64> = 0
+DECL addr_next : int<64> = 4096
+DECL coro_ns : int<64> = 0
+DECL coro_ts : int<64> = 0
+DECL coro_ad : int<64> = 0
+DECL fn_s : set<int<64>> = null
+DECL fn_l : set<int<64>> = null
+DECL fn_ac : set<int<64>> = null
+DECL fn_nl : set<int<64>> = null
+DECL fn_cs : set<int<64>> = null
+DECL nfunc : int<64> = 0
+DECL lc_s : set<int<64>> = null
+DECL lc_l : set<int<64>> = null
+DECL lc_sc : set<int<64>> = null
+DECL nlocs : int<64> = 0
+DECL cur_nl : int<64> = 0
+DECL scope : int<64> = 0
+DECL cn_s : set<int<64>> = null
+DECL cn_l : set<int<64>> = null
+DECL cn_v : set<int<64>> = null
+DECL ncv : int<64> = 0
+DECL vt_s : set<int<64>> = null
+DECL vt_l : set<int<64>> = null
+DECL vt_t : set<int<64>> = null
+DECL vt_sc : set<int<64>> = null
+DECL nvt : int<64> = 0
+DECL tp_kind : set<int<64>> = null
+DECL tp_num : set<int<64>> = null
+DECL tp_stride : set<int<64>> = null
+DECL tp_dim : set<int<64>> = null   
+DECL tp_efl : set<int<64>> = null
+DECL tp_ss : set<int<64>> = null
+DECL tp_sl : set<int<64>> = null
+DECL nty : int<64> = 0
+DECL pm_s : set<int<64>> = null
+DECL pm_l : set<int<64>> = null
+DECL pm_t : set<int<64>> = null
+DECL npm : int<64> = 0
+DECL dm_s : set<int<64>> = null
+DECL dm_e : set<int<64>> = null
+DECL ndm : int<64> = 0
+DECL en_k : set<int<64>> = null
+DECL en_a : set<int<64>> = null
+DECL en_b : set<int<64>> = null
+DECL en_c : set<int<64>> = null
+DECL en_d : set<int<64>> = null
+DECL en_f : set<int<64>> = null
+DECL en_n : int<64> = 0
+DECL ca_v : set<int<64>> = null
+DECL nca : int<64> = 0
+DECL scr_v : set<int<64>> = null
+DECL csb : int<64> = 0
+DECL st_k : set<int<64>> = null
+DECL st_a : set<int<64>> = null
+DECL st_b : set<int<64>> = null
+DECL st_c : set<int<64>> = null
+DECL st_d : set<int<64>> = null
+DECL st_e : set<int<64>> = null
+DECL st_f : set<int<64>> = null
+DECL st_g : set<int<64>> = null
+DECL st_k0 : set<int<64>> = null
+DECL st_k0n : set<int<64>> = null
+DECL st_k1 : set<int<64>> = null
+DECL st_k1n : set<int<64>> = null
+DECL ns_st : int<64> = 0
+DECL kids : set<int<64>> = null
+DECL nkids : int<64> = 0
+DECL bk_scr : set<int<64>> = null
+DECL bks : int<64> = 0
+DECL tops : set<int<64>> = null
+DECL ntop : int<64> = 0
+DECL code : buf<> = null
+DECL clen : int<64> = 0
+DECL code_n : int<64> = 0
+DECL lab_pos : set<int<64>> = null
+DECL lab_set : set<int<64>> = null
+DECL nlab : int<64> = 0
+DECL fix_i : set<int<64>> = null
+DECL fix_l : set<int<64>> = null
+DECL fix_o : set<int<64>> = null
+DECL nfix : int<64> = 0
+DECL npat : int<64> = 0            
+DECL pat_ent : set<int<64>> = null 
+DECL pat_N : int<64> = 0           
+DECL pat_oh : int<64> = 0          
+DECL pat_ow : int<64> = 0          
+DECL pat_k : int<64> = 0           
+DECL pat_iw : int<64> = 0          
+DECL elim_mode : int<64> = 1
+DECL dce_us : set<int<64>> = null
+DECL dce_ul : set<int<64>> = null
+DECL ndce : int<64> = 0
+DECL mut_s : set<int<64>> = null   
+DECL mut_l : set<int<64>> = null
+DECL nmut : int<64> = 0
+DECL fn_ret_s : set<int<64>> = null
+DECL fn_ret_l : set<int<64>> = null
+DECL fn_ret_t : set<int<64>> = null
+DECL nfret : int<64> = 0
+DECL ty_buf : int<64> = 0
+DECL al_s : set<int<64>> = null
+DECL al_l : set<int<64>> = null
+DECL al_v : set<int<64>> = null
+DECL nalias : int<64> = 0
+DECL pd_lab : set<int<64>> = null
+FUNC bget(b : buf<>, i : int<64>) : int<64> {
+    RETURN buf_load(b, i, 1)
+}
+FUNC bset(b : buf<>, i : int<64>, v : int<64>) {
+    buf_store(b, i, 1, v)
+}
+FUNC slice_eq2(oa : int<64>, la : int<64>, ob : int<64>, lb : int<64>) : int<64> {
+    IF la != lb {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < la {
+        IF bget(src, oa + i) != bget(src, ob + i) {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+FUNC slice_eq_b(off : int<64>, ln : int<64>, b : buf<>) : int<64> {
+    IF ln != len(b) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < ln {
+        IF bget(src, off + i) != bget(b, i) {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+FUNC is_digit(c : int<64>) : int<64> {
+    IF c >= 48 && c <= 57 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC is_alpha(c : int<64>) : int<64> {
+    IF (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC is_alnum(c : int<64>) : int<64> {
+    IF is_alpha(c) == 1 {
+        RETURN 1
+    }
+    IF is_digit(c) == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC addtok(k : int<64>, a : int<64>, b : int<64>, f : int<64>) {
+    set_store(tk, nt, k)
+    set_store(ta, nt, a)
+    set_store(tb, nt, b)
+    set_store(tf, nt, f)
+    nt = nt + 1
+}
+FUNC is_keyword(s : int<64>, l : int<64>) : int<64> {
+    IF slice_eq_b(s, l, strbuf("ASYNC")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("AWAIT")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("PARALLEL")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("DECL")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("FLOW")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("FILTER")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("BIND")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("YIELD")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("META")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("FUNC")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("WHILE")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("IF")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("ELSE")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("RETURN")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("THREAD")) == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC multi_op(i : int<64>) : int<64> {
+    IF i + 4 <= srcn && slice_eq_b(i, 4, strbuf("////")) == 1 {
+        RETURN 4
+    }
+    IF i + 3 <= srcn && slice_eq_b(i, 3, strbuf("<<=")) == 1 {
+        RETURN 3
+    }
+    IF i + 3 <= srcn && slice_eq_b(i, 3, strbuf(">>=")) == 1 {
+        RETURN 3
+    }
+    IF i + 3 <= srcn && slice_eq_b(i, 3, strbuf(">>>")) == 1 {
+        RETURN 3
+    }
+    IF i + 3 <= srcn && slice_eq_b(i, 3, strbuf("...")) == 1 {
+        RETURN 3
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("..")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("|>")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("=>")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("::")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("&&")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("||")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("==")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("!=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("<=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf(">=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("<<")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf(">>")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("->")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("**")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("+=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("-=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("*=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("/=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("%=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("&=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("|=")) == 1 {
+        RETURN 2
+    }
+    IF i + 2 <= srcn && slice_eq_b(i, 2, strbuf("^=")) == 1 {
+        RETURN 2
+    }
+    RETURN 0
+}
+FUNC lex() {
+    DECL i : int<64> = 0
+    WHILE i < srcn {
+        DECL c : int<64> = bget(src, i)
+        IF c == 32 || c == 9 || c == 10 || c == 13 {
+            i = i + 1
+        }
+        ELSE IF c == 35 {
+            WHILE i < srcn && bget(src, i) != 10 {
+                i = i + 1
+            }
+        }
+        ELSE IF c == 47 && i + 1 < srcn && bget(src, i + 1) == 42 {
+            i = i + 2
+            WHILE i + 1 < srcn && !(bget(src, i) == 42 && bget(src, i + 1) == 47) {
+                i = i + 1
+            }
+            IF i + 1 < srcn {
+                i = i + 2
+            }
+            ELSE {
+                i = srcn
+            }
+        }
+        ELSE IF is_alpha(c) == 1 {
+            DECL s : int<64> = i
+            WHILE i < srcn && is_alnum(bget(src, i)) == 1 {
+                i = i + 1
+            }
+            DECL l : int<64> = i - s
+            DECL kw : int<64> = is_keyword(s, l)
+            IF kw == 0 && l == 4 && slice_eq_b(s, 4, strbuf("null")) == 1 {
+                addtok(10, 0, 0, 0)
+            }
+            ELSE IF kw == 0 && l == 4 && slice_eq_b(s, 4, strbuf("true")) == 1 {
+                addtok(10, 1, 0, 0)
+            }
+            ELSE IF kw == 0 && l == 5 && slice_eq_b(s, 5, strbuf("false")) == 1 {
+                addtok(10, 2, 0, 0)
+            }
+            ELSE IF kw == 1 {
+                addtok(1, s, l, 0)
+            }
+            ELSE {
+                addtok(2, s, l, 0)
+            }
+        }
+        ELSE IF is_digit(c) == 1 {
+            DECL iv : int<64> = 0
+            WHILE i < srcn && is_digit(bget(src, i)) == 1 {
+                iv = iv * 10 + (bget(src, i) - 48)
+                i = i + 1
+            }
+            IF i < srcn && bget(src, i) == 46 && i + 1 < srcn && is_digit(bget(src, i + 1)) == 1 {
+                i = i + 1
+                DECL fp : int<64> = 0
+                DECL sc : int<64> = 1
+                WHILE i < srcn && is_digit(bget(src, i)) == 1 {
+                    fp = fp * 10 + (bget(src, i) - 48)
+                    sc = sc * 10
+                    i = i + 1
+                }
+                DECL fv : float<64> = (iv * sc + fp) / sc
+                addtok(4, 0, 0, f64bits(fv))
+            }
+            ELSE {
+                addtok(3, iv, 0, 0)
+            }
+        }
+        ELSE IF c == 34 {
+            i = i + 1
+            DECL s : int<64> = plen
+            WHILE i < srcn && bget(src, i) != 34 {
+                IF bget(src, i) == 92 && i + 1 < srcn {
+                    DECL e : int<64> = bget(src, i + 1)
+                    IF e == 110 {
+                        bset(spool, plen, 10)
+                    }
+                    ELSE IF e == 116 {
+                        bset(spool, plen, 9)
+                    }
+                    ELSE {
+                        bset(spool, plen, e)
+                    }
+                    plen = plen + 1
+                    i = i + 2
+                }
+                ELSE {
+                    bset(spool, plen, bget(src, i))
+                    plen = plen + 1
+                    i = i + 1
+                }
+            }
+            IF i < srcn {
+                i = i + 1
+            }
+            addtok(5, s, plen - s, 0)
+        }
+        ELSE IF c == 36 {
+            i = i + 1
+            DECL s : int<64> = i
+            WHILE i < srcn && is_alnum(bget(src, i)) == 1 {
+                i = i + 1
+            }
+            addtok(9, s, i - s, 0)
+        }
+        ELSE IF c == 64 {
+            i = i + 1
+            DECL s : int<64> = i
+            WHILE i < srcn && is_alnum(bget(src, i)) == 1 {
+                i = i + 1
+            }
+            addtok(8, s, i - s, 0)
+        }
+        ELSE IF c == 123 || c == 125 || c == 40 || c == 41 || c == 91 || c == 93 || c == 44 {
+            addtok(7, c, 0, 0)
+            i = i + 1
+        }
+        ELSE {
+            DECL m : int<64> = multi_op(i)
+            IF m > 0 {
+                addtok(6, i, m, 0)
+                i = i + m
+            }
+            ELSE IF c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 38 || c == 124 || c == 94 || c == 126 || c == 60 || c == 62 || c == 61 || c == 46 || c == 58 || c == 64 || c == 36 || c == 33 {
+                addtok(6, i, 1, 0)
+                i = i + 1
+            }
+            ELSE {
+                errc = 1
+                i = i + 1
+            }
+        }
+    }
+    addtok(0, 0, 0, 0)
+}
+FUNC next_tok() : int<64> {
+    DECL t : int<64> = p
+    IF tk[t] == 1 || tk[t] == 2 || tk[t] == 5 || tk[t] == 6 || tk[t] == 8 || tk[t] == 9 {
+        lastend = ta[t] + tb[t]
+    }
+    IF p < nt - 1 {
+        p = p + 1
+    }
+    RETURN t
+}
+FUNC is_delim(c : int<64>) : int<64> {
+    IF tk[p] == 7 && ta[p] == c {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC is_kw_str(kw : int<64>) : int<64> {
+    IF tk[p] == 1 && slice_eq_b(ta[p], tb[p], strbuf(kw)) == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC is_op_str(op : int<64>) : int<64> {
+    IF tk[p] == 6 && slice_eq_b(ta[p], tb[p], strbuf(op)) == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC expect_delim(c : int<64>) {
+    IF is_delim(c) == 0 {
+        errc = 1
+    }
+    ELSE {
+        next_tok()
+    }
+}
+FUNC expect_lt() {
+    IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 60 {
+        next_tok()
+    }
+    ELSE {
+        errc = 1
+    }
+}
+FUNC expect_gt() {
+    IF tk[p] == 6 && tb[p] >= 1 && bget(src, ta[p]) == 62 {
+        IF tb[p] == 1 {
+            next_tok()
+        }
+        ELSE {
+            set_store(ta, p, ta[p] + 1)
+            set_store(tb, p, tb[p] - 1)
+        }
+        RETURN 0
+    }
+    errc = 1
+}
+FUNC expect_sint() : int<64> {
+    DECL neg : int<64> = 0
+    IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 45 {
+        neg = 1
+        next_tok()
+    }
+    DECL v : int<64> = expect_int()
+    IF neg == 1 {
+        RETURN 0 - v
+    }
+    RETURN v
+}
+FUNC expect_int() : int<64> {
+    IF tk[p] == 3 {
+        DECL v : int<64> = ta[p]
+        next_tok()
+        RETURN v
+    }
+    errc = 1
+    RETURN 32
+}
+FUNC node(k : int<64>, a : int<64>, b : int<64>, c : int<64>, d : int<64>) : int<64> {
+    set_store(en_k, en_n, k)
+    set_store(en_a, en_n, a)
+    set_store(en_b, en_n, b)
+    set_store(en_c, en_n, c)
+    set_store(en_d, en_n, d)
+    set_store(en_f, en_n, 0)
+    en_n = en_n + 1
+    RETURN en_n - 1
+}
+FUNC primary() : int<64> {
+    DECL t : int<64> = next_tok()
+    DECL k : int<64> = tk[t]
+    IF k == 3 {
+        RETURN node(0, 0, ta[t], 0, 0)
+    }
+    IF k == 4 {
+        DECL n : int<64> = node(0, 1, 0, 0, 0)
+        set_store(en_f, n, tf[t])
+        RETURN n
+    }
+    IF k == 5 {
+        RETURN node(0, 2, ta[t], tb[t], 0)
+    }
+    IF k == 10 {
+        IF ta[t] == 0 {
+            RETURN node(0, 3, 0, 0, 0)
+        }
+        RETURN node(0, 4, 1, 0, 0)
+    }
+    IF k == 2 {
+        RETURN node(1, ta[t], tb[t], 0, 0)
+    }
+    IF k == 9 {
+        RETURN node(2, ta[t], tb[t], 0, 0)
+    }
+    IF k == 7 && ta[t] == 40 {
+        DECL e : int<64> = expr(0)
+        IF is_delim(41) == 1 {
+            next_tok()
+        }
+        RETURN e
+    }
+    errc = 1
+    RETURN 0
+}
+FUNC unary() : int<64> {
+    IF tk[p] == 6 && tb[p] == 1 {
+        DECL cc : int<64> = bget(src, ta[p])
+        IF cc == 45 || cc == 33 || cc == 126 {
+            DECL opc : int<64> = 15
+            IF cc == 33 {
+                opc = 21
+            }
+            IF cc == 126 {
+                opc = 55
+            }
+            next_tok()
+            RETURN node(4, postfix(unary()), 0, opc, 0)
+        }
+    }
+    RETURN primary()
+}
+FUNC postfix(e : int<64>) : int<64> {
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        IF is_delim(91) == 1 {
+            next_tok()
+            DECL ix : int<64> = expr(0)
+            IF is_delim(93) == 1 {
+                next_tok()
+            }
+            e = node(6, e, ix, 0, 0)
+        }
+        ELSE IF is_delim(40) == 1 && en_k[e] == 1 {
+            next_tok()
+            DECL cbase : int<64> = csb
+            csb = csb + 64
+            DECL argc : int<64> = 0
+            DECL more : int<64> = 1
+            IF is_delim(41) == 1 {
+                more = 0
+            }
+            WHILE more == 1 {
+                set_store(scr_v, cbase + argc, expr(0))
+                argc = argc + 1
+                IF is_delim(44) == 1 {
+                    next_tok()
+                }
+                ELSE {
+                    more = 0
+                }
+            }
+            IF is_delim(41) == 1 {
+                next_tok()
+            }
+            DECL first : int<64> = nca
+            DECL ci : int<64> = 0
+            WHILE ci < argc {
+                set_store(ca_v, nca, set_load(scr_v, cbase + ci))
+                nca = nca + 1
+                ci = ci + 1
+            }
+            csb = csb - 64
+            e = node(5, en_a[e], en_b[e], argc, first)
+        }
+        ELSE IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 46 {
+            next_tok()
+            DECL fso : int<64> = plen
+            DECL fsi : int<64> = 0
+            WHILE fsi < tb[p] {
+                bset(spool, plen, bget(src, ta[p] + fsi))
+                plen = plen + 1
+                fsi = fsi + 1
+            }
+            DECL fsl : int<64> = tb[p]
+            next_tok()
+            e = node(7, e, fso, fsl, 0)
+        }
+        ELSE {
+            cont = 0
+        }
+    }
+    RETURN e
+}
+FUNC binop_of() : int<64> {
+    IF tk[p] != 6 {
+        RETURN -1
+    }
+    DECL l : int<64> = tb[p]
+    DECL s : int<64> = ta[p]
+    IF l == 1 {
+        DECL cc : int<64> = bget(src, s)
+        IF cc == 43 {
+            RETURN 8
+        }
+        IF cc == 45 {
+            RETURN 9
+        }
+        IF cc == 42 {
+            RETURN 10
+        }
+        IF cc == 47 {
+            RETURN 11
+        }
+        IF cc == 37 {
+            RETURN 12
+        }
+        IF cc == 38 {
+            RETURN 18
+        }
+        IF cc == 124 {
+            RETURN 19
+        }
+        IF cc == 94 {
+            RETURN 20
+        }
+        IF cc == 60 {
+            RETURN 28
+        }
+        IF cc == 62 {
+            RETURN 29
+        }
+        RETURN -1
+    }
+    IF l == 2 {
+        IF slice_eq_b(s, 2, strbuf("**")) == 1 {
+            RETURN 13
+        }
+        IF slice_eq_b(s, 2, strbuf("<<")) == 1 {
+            RETURN 22
+        }
+        IF slice_eq_b(s, 2, strbuf(">>")) == 1 {
+            RETURN 24
+        }
+        IF slice_eq_b(s, 2, strbuf("&&")) == 1 {
+            RETURN 57
+        }
+        IF slice_eq_b(s, 2, strbuf("||")) == 1 {
+            RETURN 58
+        }
+        IF slice_eq_b(s, 2, strbuf("==")) == 1 {
+            RETURN 26
+        }
+        IF slice_eq_b(s, 2, strbuf("!=")) == 1 {
+            RETURN 27
+        }
+        IF slice_eq_b(s, 2, strbuf("<=")) == 1 {
+            RETURN 30
+        }
+        IF slice_eq_b(s, 2, strbuf(">=")) == 1 {
+            RETURN 31
+        }
+        RETURN -1
+    }
+    IF l == 3 && slice_eq_b(s, 3, strbuf(">>>")) == 1 {
+        RETURN 23
+    }
+    IF l == 4 && slice_eq_b(s, 4, strbuf("////")) == 1 {
+        RETURN 56
+    }
+    RETURN -1
+}
+FUNC pr_of(op : int<64>) : int<64> {
+    IF op == 57 || op == 58 {
+        RETURN 1
+    }
+    IF op == 26 || op == 27 || op == 28 || op == 29 || op == 30 || op == 31 {
+        RETURN 6
+    }
+    IF op == 18 {
+        RETURN 5
+    }
+    IF op == 19 {
+        RETURN 3
+    }
+    IF op == 20 {
+        RETURN 4
+    }
+    IF op == 22 || op == 23 || op == 24 {
+        RETURN 7
+    }
+    IF op == 8 || op == 9 {
+        RETURN 8
+    }
+    IF op == 10 || op == 11 || op == 12 || op == 56 {
+        RETURN 9
+    }
+    IF op == 13 {
+        RETURN 10
+    }
+    RETURN 0
+}
+FUNC expr(minp : int<64>) : int<64> {
+    DECL left : int<64> = postfix(unary())
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        DECL op : int<64> = binop_of()
+        IF op < 0 || pr_of(op) < minp {
+            cont = 0
+        }
+        ELSE {
+            next_tok()
+            DECL pp : int<64> = pr_of(op)
+            DECL right : int<64> = 0
+            IF op == 13 {
+                right = expr(pp)
+            }
+            ELSE {
+                right = expr(pp + 1)
+            }
+            left = node(3, left, right, op, 0)
+        }
+    }
+    RETURN left
+}
+FUNC addty(kind : int<64>, num : int<64>, stride : int<64>, efl : int<64>, ss : int<64>, sl : int<64>) : int<64> {
+    set_store(tp_kind, nty, kind)
+    set_store(tp_num, nty, num)
+    set_store(tp_stride, nty, stride)
+    set_store(tp_efl, nty, efl)
+    set_store(tp_ss, nty, ss)
+    set_store(tp_sl, nty, sl)
+    nty = nty + 1
+    RETURN nty - 1
+}
+FUNC parse_type() : int<64> {
+    DECL start : int<64> = ta[p]
+    IF tk[p] == 10 && ta[p] == 0 {
+        next_tok()
+        RETURN addty(5, 0, 8, 0, start, 4)
+    }
+    IF tk[p] != 2 {
+        errc = 1
+        RETURN addty(0, 0, 8, 0, start, 1)
+    }
+    DECL bs : int<64> = ta[p]
+    DECL bl : int<64> = tb[p]
+    next_tok()
+    IF bl == 3 && slice_eq_b(bs, 3, strbuf("int")) == 1 {
+        expect_lt()
+        DECL bits : int<64> = expect_int()
+        expect_gt()
+        RETURN addty(1, 1, bits / 8, 0, start, lastend - start)
+    }
+    IF bl == 5 && slice_eq_b(bs, 5, strbuf("float")) == 1 {
+        expect_lt()
+        DECL bits : int<64> = expect_int()
+        expect_gt()
+        RETURN addty(1, 1, bits / 8, 0, start, lastend - start)
+    }
+    IF bl == 4 && slice_eq_b(bs, 4, strbuf("bool")) == 1 {
+        RETURN addty(1, 1, 1, 0, start, 4)
+    }
+    IF bl == 4 && slice_eq_b(bs, 4, strbuf("null")) == 1 {
+        RETURN addty(5, 0, 8, 0, start, 4)
+    }
+    IF bl == 3 && slice_eq_b(bs, 3, strbuf("str")) == 1 {
+        expect_lt()
+        next_tok()
+        expect_gt()
+        RETURN addty(4, 0, 8, 0, start, lastend - start)
+    }
+    IF bl == 3 && slice_eq_b(bs, 3, strbuf("buf")) == 1 {
+        expect_lt()
+        DECL stride : int<64> = 1
+        DECL efl : int<64> = 0
+        IF tk[p] == 3 {
+            next_tok()
+        }
+        IF is_delim(44) == 1 {
+            next_tok()
+            IF tk[p] == 2 && tb[p] == 3 && slice_eq_b(ta[p], 3, strbuf("int")) == 1 {
+                next_tok()
+                expect_lt()
+                DECL b2 : int<64> = expect_int()
+                expect_gt()
+                stride = b2 / 8
+            }
+            ELSE IF tk[p] == 2 && tb[p] == 5 && slice_eq_b(ta[p], 5, strbuf("float")) == 1 {
+                next_tok()
+                expect_lt()
+                DECL b3 : int<64> = expect_int()
+                expect_gt()
+                stride = b3 / 8
+                efl = 1
+            }
+            ELSE {
+                next_tok()
+            }
+        }
+        expect_gt()
+        RETURN addty(2, 0, stride, efl, start, lastend - start)
+    }
+    IF bl == 3 && slice_eq_b(bs, 3, strbuf("set")) == 1 {
+        expect_lt()
+        parse_type()
+        expect_gt()
+        RETURN addty(3, 0, 8, 0, start, lastend - start)
+    }
+    IF bl == 4 && slice_eq_b(bs, 4, strbuf("unit")) == 1 {
+        expect_lt()
+        DECL um : int<64> = expect_sint()
+        expect_delim(44)
+        DECL ul : int<64> = expect_sint()
+        expect_delim(44)
+        DECL ut : int<64> = expect_sint()
+        expect_gt()
+        DECL tr2 : int<64> = addty(7, 0, 8, 0, start, lastend - start)
+        set_store(tp_dim, tr2, ((um + 100) * 10000) + ((ul + 100) * 100) + (ut + 100))
+        RETURN tr2
+    }
+    IF bl == 4 && slice_eq_b(bs, 4, strbuf("data")) == 1 {
+        expect_lt()
+        DECL more2 : int<64> = 1
+        WHILE more2 == 1 {
+            DECL fn2 : int<64> = next_tok()
+            IF tk[fn2] == 6 && tb[fn2] == 1 && bget(src, ta[fn2]) == 62 {
+                more2 = 0
+            } ELSE {
+                DECL col2 : int<64> = next_tok()
+                IF tk[col2] == 6 && tb[col2] == 1 && bget(src, ta[col2]) == 58 {
+                    parse_type()
+                }
+                IF tk[p] == 7 && ta[p] == 44 {
+                    next_tok()
+                } ELSE {
+                    more2 = 0
+                }
+            }
+        }
+        expect_gt()
+        RETURN addty(6, 0, 0, 0, start, lastend - start)
+    }
+    errc = 1
+    RETURN addty(0, 0, 8, 0, start, 1)
+}
+FUNC cn_lookup(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < ncv {
+        IF set_load(cn_l, i) == l && slice_eq2(set_load(cn_s, i), l, s, l) == 1 {
+            RETURN i
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC c_eval(e : int<64>) : int<64> {
+    ceok = 1
+    DECL k : int<64> = en_k[e]
+    IF k == 0 && en_a[e] == 0 {
+        RETURN en_b[e]
+    }
+    IF k == 1 {
+        IF local_lookup(en_a[e], en_b[e]) >= 0 {
+            ceok = 0
+            RETURN 0
+        }
+        DECL mi3 : int<64> = 0
+        WHILE mi3 < nmut {
+            IF set_load(mut_l, mi3) == en_b[e] && slice_eq2(set_load(mut_s, mi3), en_b[e], en_a[e], en_b[e]) == 1 {
+                ceok = 0
+                RETURN 0
+            }
+            mi3 = mi3 + 1
+        }
+        DECL ci : int<64> = cn_lookup(en_a[e], en_b[e])
+        IF ci >= 0 {
+            RETURN set_load(cn_v, ci)
+        }
+        ceok = 0
+        RETURN 0
+    }
+    IF k == 4 && (en_c[e] == 15 || en_c[e] == 21) {
+        ceok = 1
+        DECL v : int<64> = c_eval(en_a[e])
+        IF ceok == 0 {
+            RETURN 0
+        }
+        IF en_c[e] == 15 {
+            RETURN 0 - v
+        }
+        IF v == 0 {
+            RETURN 1
+        }
+        RETURN 0
+    }
+    IF k == 3 {
+        ceok = 1
+        DECL l : int<64> = c_eval(en_a[e])
+        DECL lok : int<64> = ceok
+        ceok = 1
+        DECL r : int<64> = c_eval(en_b[e])
+        DECL rok : int<64> = ceok
+        IF lok == 0 || rok == 0 {
+            ceok = 0
+            RETURN 0
+        }
+        DECL op : int<64> = en_c[e]
+        IF op == 8 {
+            RETURN l + r
+        }
+        IF op == 9 {
+            RETURN l - r
+        }
+        IF op == 10 {
+            RETURN l * r
+        }
+        IF op == 11 {
+            IF r == 0 {
+                ceok = 0
+                RETURN 0
+            }
+            RETURN l / r
+        }
+        IF op == 12 {
+            IF r == 0 {
+                ceok = 0
+                RETURN 0
+            }
+            RETURN l % r
+        }
+        IF op == 56 {
+            IF r == 0 {
+                ceok = 0
+                RETURN 0
+            }
+            DECL q : int<64> = l / r
+            IF l % r != 0 && (l < 0) != (r < 0) {
+                q = q - 1
+            }
+            RETURN q
+        }
+        IF op == 13 {
+            DECL acc : int<64> = 1
+            DECL i2 : int<64> = 0
+            WHILE i2 < r {
+                acc = acc * l
+                i2 = i2 + 1
+            }
+            RETURN acc
+        }
+        IF op == 18 {
+            RETURN l & r
+        }
+        IF op == 19 {
+            RETURN l | r
+        }
+        IF op == 20 {
+            RETURN l ^ r
+        }
+        IF op == 22 {
+            RETURN l << r
+        }
+        IF op == 23 {
+            RETURN (l & -1) >> r
+        }
+        IF op == 24 {
+            RETURN l >> r
+        }
+        IF op == 26 {
+            IF l == r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 27 {
+            IF l != r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 28 {
+            IF l < r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 29 {
+            IF l > r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 30 {
+            IF l <= r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 31 {
+            IF l >= r {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 57 {
+            IF l != 0 && r != 0 {
+                RETURN 1
+            }
+            RETURN 0
+        }
+        IF op == 58 {
+            IF l != 0 || r != 0 {
+                RETURN 1
+            }
+            RETURN 0
+        }
+    }
+    ceok = 0
+    RETURN 0
+}
+FUNC addstmt() : int<64> {
+    set_store(st_k, ns_st, -1)
+    ns_st = ns_st + 1
+    RETURN ns_st - 1
+}
+FUNC parse_block(owner : int<64>, which : int<64>) {
+    DECL base : int<64> = bks
+    bks = bks + 256
+    DECL n : int<64> = 0
+    IF is_delim(123) == 0 {
+        errc = 1
+    }
+    ELSE {
+        next_tok()
+    }
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        IF is_delim(125) == 1 {
+            cont = 0
+        }
+        ELSE {
+            set_store(bk_scr, base + n, parse_stmt_local())
+            n = n + 1
+            IF tk[p] == 0 {
+                cont = 0
+            }
+        }
+    }
+    IF is_delim(125) == 1 {
+        next_tok()
+    }
+    DECL head : int<64> = nkids
+    DECL ci : int<64> = 0
+    WHILE ci < n {
+        set_store(kids, nkids, set_load(bk_scr, base + ci))
+        nkids = nkids + 1
+        ci = ci + 1
+    }
+    bks = bks - 256
+    IF which == 0 {
+        set_store(st_k0, owner, head)
+        set_store(st_k0n, owner, n)
+    }
+    ELSE {
+        set_store(st_k1, owner, head)
+        set_store(st_k1n, owner, n)
+    }
+}
+FUNC parse_stmt_local() : int<64> {
+    DECL si : int<64> = addstmt()
+    IF tk[p] == 1 {
+        IF is_kw_str("PARALLEL") == 1 {
+            next_tok()
+        }
+        IF is_kw_str("DECL") == 1 {
+            next_tok()
+            DECL ns_ : int<64> = ta[p]
+            DECL nl_ : int<64> = tb[p]
+            next_tok()
+            IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 58 {
+                next_tok()
+            }
+            DECL tr : int<64> = parse_type()
+            DECL init : int<64> = -1
+            IF is_op_str("=") == 1 {
+                next_tok()
+                init = expr(0)
+            }
+            set_store(st_k, si, 0)
+            set_store(st_a, si, ns_)
+            set_store(st_b, si, nl_)
+            set_store(st_c, si, tr)
+            set_store(st_d, si, init)
+            IF init >= 0 && en_k[init] == 0 && en_a[init] == 0 {
+                IF cn_lookup(ns_, nl_) < 0 {
+                    set_store(cn_s, ncv, ns_)
+                    set_store(cn_l, ncv, nl_)
+                    set_store(cn_v, ncv, en_b[init])
+                    ncv = ncv + 1
+                }
+            }
+            RETURN si
+        }
+        IF is_kw_str("FLOW") == 1 || is_kw_str("FILTER") == 1 {
+            next_tok()
+            DECL ns_ : int<64> = -1
+            DECL nl_ : int<64> = 0
+            IF tk[p] == 2 {
+                ns_ = ta[p]
+                nl_ = tb[p]
+                next_tok()
+            }
+            IF is_op_str("...") == 1 {
+                next_tok()
+            }
+            DECL dstart : int<64> = ndm
+            DECL ndim : int<64> = 0
+            IF is_delim(91) == 1 {
+                next_tok()
+                DECL more : int<64> = 1
+                WHILE more == 1 {
+                    DECL ae : int<64> = expr(0)
+                    IF is_op_str("..") == 0 {
+                        errc = 1
+                    }
+                    ELSE {
+                        next_tok()
+                    }
+                    DECL be : int<64> = expr(0)
+                    set_store(dm_s, ndm, ae)
+                    set_store(dm_e, ndm, be)
+                    ndm = ndm + 1
+                    ndim = ndim + 1
+                    IF is_delim(44) == 1 {
+                        next_tok()
+                    }
+                    ELSE {
+                        more = 0
+                    }
+                }
+                IF is_delim(93) == 1 {
+                    next_tok()
+                }
+            }
+            ELSE IF is_op_str("..") == 1 {
+                next_tok()
+                DECL ae : int<64> = expr(0)
+                IF is_op_str("..") == 0 {
+                    errc = 1
+                }
+                ELSE {
+                    next_tok()
+                }
+                DECL be : int<64> = expr(0)
+                set_store(dm_s, ndm, ae)
+                set_store(dm_e, ndm, be)
+                ndm = ndm + 1
+                ndim = 1
+            }
+            parse_block(si, 0)
+            set_store(st_k, si, 2)
+            set_store(st_a, si, ns_)
+            set_store(st_b, si, nl_)
+            set_store(st_c, si, dstart)
+            set_store(st_d, si, ndim)
+            RETURN si
+        }
+        IF is_kw_str("THREAD") == 1 {
+            next_tok()
+            DECL tcnt : int<64> = expr(0)
+            parse_block(si, 0)
+            set_store(st_k, si, 11)
+            set_store(st_a, si, tcnt)
+            RETURN si
+        }
+        IF is_kw_str("WHILE") == 1 {
+            next_tok()
+            DECL cond : int<64> = expr(0)
+            parse_block(si, 0)
+            set_store(st_k, si, 3)
+            set_store(st_a, si, cond)
+            RETURN si
+        }
+        IF is_kw_str("IF") == 1 {
+            next_tok()
+            DECL cond : int<64> = expr(0)
+            parse_block(si, 0)
+            set_store(st_k1, si, 0)
+            set_store(st_k1n, si, 0)
+            IF is_kw_str("ELSE") == 1 {
+                next_tok()
+                IF is_kw_str("IF") == 1 {
+                    DECL sub : int<64> = parse_stmt_local()
+                    set_store(kids, nkids, sub)
+                    set_store(st_k1, si, nkids)
+                    set_store(st_k1n, si, 1)
+                    nkids = nkids + 1
+                }
+                ELSE {
+                    parse_block(si, 1)
+                }
+            }
+            set_store(st_k, si, 4)
+            set_store(st_a, si, cond)
+            RETURN si
+        }
+        IF is_kw_str("ASYNC") == 1 {
+            next_tok()
+        }
+        IF is_kw_str("FUNC") == 1 {
+            next_tok()
+            DECL ns_ : int<64> = ta[p]
+            DECL nl_ : int<64> = tb[p]
+            next_tok()
+            IF is_delim(40) == 0 {
+                errc = 1
+            }
+            ELSE {
+                next_tok()
+            }
+            DECL pstart : int<64> = npm
+            DECL more : int<64> = 1
+            IF is_delim(41) == 1 {
+                more = 0
+            }
+            WHILE more == 1 {
+                DECL pn : int<64> = ta[p]
+                DECL pl : int<64> = tb[p]
+                next_tok()
+                IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 58 {
+                    next_tok()
+                }
+                DECL pt : int<64> = parse_type()
+                set_store(pm_s, npm, pn)
+                set_store(pm_l, npm, pl)
+                set_store(pm_t, npm, pt)
+                npm = npm + 1
+                IF is_delim(44) == 1 {
+                    next_tok()
+                }
+                ELSE {
+                    more = 0
+                }
+            }
+            IF is_delim(41) == 1 {
+                next_tok()
+            }
+            DECL ret : int<64> = -1
+            IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 58 {
+                next_tok()
+                ret = parse_type()
+            }
+            parse_block(si, 0)
+            set_store(st_k, si, 5)
+            set_store(st_a, si, ns_)
+            set_store(st_b, si, nl_)
+            set_store(st_c, si, pstart)
+            set_store(st_d, si, npm - pstart)
+            set_store(st_e, si, ret)
+            IF ret >= 0 {
+                DECL fz : int<64> = 0
+                DECL fgot : int<64> = 0
+                WHILE fz < nfret && fgot == 0 {
+                    IF set_load(fn_ret_l, fz) == nl_ && slice_eq2(set_load(fn_ret_s, fz), nl_, ns_, nl_) == 1 {
+                        set_store(fn_ret_t, fz, ret)
+                        fgot = 1
+                    }
+                    fz = fz + 1
+                }
+                IF fgot == 0 {
+                    set_store(fn_ret_s, nfret, ns_)
+                    set_store(fn_ret_l, nfret, nl_)
+                    set_store(fn_ret_t, nfret, ret)
+                    nfret = nfret + 1
+                }
+            }
+            RETURN si
+        }
+        IF is_kw_str("AWAIT") == 1 {
+            next_tok()
+            set_store(st_k, si, 6)
+            set_store(st_b, si, 1)
+            set_store(st_a, si, expr(0))
+            RETURN si
+        }
+        IF is_kw_str("RETURN") == 1 {
+            next_tok()
+            set_store(st_k, si, 6)
+            set_store(st_b, si, 0)
+            set_store(st_a, si, expr(0))
+            RETURN si
+        }
+        IF is_kw_str("YIELD") == 1 {
+            next_tok()
+            set_store(st_k, si, 7)
+            set_store(st_a, si, expr(0))
+            RETURN si
+        }
+        IF is_kw_str("META") == 1 || tk[p] == 8 {
+            DECL mname_s : int<64> = -1
+            DECL mname_l : int<64> = 0
+            IF tk[p] == 8 {
+                mname_s = ta[p]
+                mname_l = tb[p]
+                next_tok()
+            } ELSE {
+                next_tok()
+                IF tk[p] == 8 {
+                    mname_s = ta[p]
+                    mname_l = tb[p]
+                    next_tok()
+                }
+            }
+            IF is_delim(40) == 1 {
+                DECL arg_s : int<64> = -1
+                DECL arg_l : int<64> = 0
+                next_tok()
+                IF tk[p] == 2 || tk[p] == 8 {
+                    arg_s = ta[p]
+                    arg_l = tb[p]
+                }
+                DECL depth : int<64> = 0
+                DECL done : int<64> = 0
+                WHILE done == 0 {
+                    DECL x : int<64> = next_tok()
+                    IF tk[x] == 0 {
+                        done = 1
+                    }
+                    ELSE IF tk[x] == 7 && ta[x] == 40 {
+                        depth = depth + 1
+                    }
+                    ELSE IF tk[x] == 7 && ta[x] == 41 {
+                        depth = depth - 1
+                        IF depth <= 0 {
+                            done = 1
+                        }
+                    }
+                }
+                IF mname_l == 4 && slice_eq_b(mname_s, 4, strbuf("elim")) == 1 {
+                    IF arg_l == 4 && slice_eq_b(arg_s, 4, strbuf("none")) == 1 {
+                        elim_mode = 0
+                    } ELSE IF arg_l == 6 && slice_eq_b(arg_s, 6, strbuf("strict")) == 1 {
+                        elim_mode = 2
+                    } ELSE {
+                        elim_mode = 1
+                    }
+                }
+            }
+            RETURN si
+        }
+        IF is_kw_str("BIND") == 1 {
+            next_tok()
+            DECL bns : int<64> = ta[p]
+            DECL bnl : int<64> = tb[p]
+            next_tok()
+            IF is_op_str("=>") == 1 {
+                next_tok()
+            }
+            DECL bts : int<64> = ta[p]
+            DECL btl : int<64> = tb[p]
+            next_tok()
+            set_store(st_k, si, 10)
+            set_store(st_a, si, bns)
+            set_store(st_b, si, bnl)
+            set_store(st_c, si, bts)
+            set_store(st_d, si, btl)
+            RETURN si
+        }
+        IF is_kw_str("FILTER") == 1 {
+            next_tok()
+            DECL depth : int<64> = 0
+            DECL done : int<64> = 0
+            WHILE done == 0 {
+                DECL x : int<64> = next_tok()
+                IF tk[x] == 0 {
+                    done = 1
+                }
+                ELSE IF tk[x] == 7 && ta[x] == 123 {
+                    depth = depth + 1
+                }
+                ELSE IF tk[x] == 7 && ta[x] == 125 {
+                    depth = depth - 1
+                    IF depth <= 0 {
+                        done = 1
+                    }
+                }
+            }
+            RETURN si
+        }
+    }
+    DECL lhs : int<64> = expr(0)
+    DECL compound : int<64> = -1
+    IF tk[p] == 6 && tb[p] == 1 && bget(src, ta[p]) == 61 {
+        compound = 0
+    }
+    ELSE IF tk[p] == 6 && tb[p] == 2 {
+        IF slice_eq_b(ta[p], 2, strbuf("+=")) == 1 {
+            compound = 8
+        }
+        ELSE IF slice_eq_b(ta[p], 2, strbuf("-=")) == 1 {
+            compound = 9
+        }
+        ELSE IF slice_eq_b(ta[p], 2, strbuf("*=")) == 1 {
+            compound = 10
+        }
+        ELSE IF slice_eq_b(ta[p], 2, strbuf("/=")) == 1 {
+            compound = 11
+        }
+        ELSE IF slice_eq_b(ta[p], 2, strbuf("%=")) == 1 {
+            compound = 12
+        }
+    }
+    IF compound >= 0 {
+        next_tok()
+        DECL rhs : int<64> = expr(0)
+        set_store(st_k, si, 1)
+        set_store(st_a, si, lhs)
+        set_store(st_b, si, compound)
+        set_store(st_c, si, rhs)
+    }
+    ELSE {
+        set_store(st_k, si, 9)
+        set_store(st_a, si, lhs)
+    }
+    RETURN si
+}
+FUNC emit0(op : int<64>) {
+    bset(code, clen, op)
+    clen = clen + 1
+    code_n = code_n + 1
+}
+FUNC uv_app(b : buf<>, ln : int<64>, v : int<64>) : int<64> {
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        IF v >= 128 || v < 0 {
+            bset(b, ln, (v & 127) | 128)
+            ln = ln + 1
+            v = v >>> 7
+        }
+        ELSE {
+            bset(b, ln, v)
+            ln = ln + 1
+            cont = 0
+        }
+    }
+    RETURN ln
+}
+FUNC u32_app(b : buf<>, ln : int<64>, v : int<64>) : int<64> {
+    bset(b, ln, v & 255)
+    bset(b, ln + 1, (v >>> 8) & 255)
+    bset(b, ln + 2, (v >>> 16) & 255)
+    bset(b, ln + 3, (v >>> 24) & 255)
+    RETURN ln + 4
+}
+FUNC u64_app(b : buf<>, ln : int<64>, v : int<64>) : int<64> {
+    bset(b, ln, v & 255)
+    bset(b, ln + 1, (v >>> 8) & 255)
+    bset(b, ln + 2, (v >>> 16) & 255)
+    bset(b, ln + 3, (v >>> 24) & 255)
+    bset(b, ln + 4, (v >>> 32) & 255)
+    bset(b, ln + 5, (v >>> 40) & 255)
+    bset(b, ln + 6, (v >>> 48) & 255)
+    bset(b, ln + 7, (v >>> 56) & 255)
+    RETURN ln + 8
+}
+FUNC emit_uv(op : int<64>, x : int<64>) {
+    bset(code, clen, op)
+    clen = clen + 1
+    clen = uv_app(code, clen, x)
+    code_n = code_n + 1
+}
+FUNC emit_uv2(op : int<64>, x : int<64>, y : int<64>) {
+    bset(code, clen, op)
+    clen = clen + 1
+    clen = uv_app(code, clen, x)
+    clen = uv_app(code, clen, y)
+    code_n = code_n + 1
+}
+FUNC emit_imm(v : int<64>) {
+    bset(code, clen, 240 | v)
+    clen = clen + 1
+    code_n = code_n + 1
+}
+FUNC emit_branch(op : int<64>, lab : int<64>) {
+    bset(code, clen, op)
+    clen = clen + 1
+    set_store(fix_o, nfix, clen)
+    clen = u32_app(code, clen, 0)
+    set_store(fix_i, nfix, code_n)
+    set_store(fix_l, nfix, lab)
+    nfix = nfix + 1
+    code_n = code_n + 1
+}
+FUNC newlabel() : int<64> {
+    nlab = nlab + 1
+    RETURN nlab - 1
+}
+FUNC mark(lab : int<64>) {
+    set_store(lab_pos, lab, code_n)
+    set_store(lab_set, lab, 1)
+}
+FUNC push_const(tag : int<64>, iv : int<64>, ss : int<64>, sl : int<64>) {
+    DECL i : int<64> = 0
+    DECL found : int<64> = -1
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        IF i >= ncp {
+            cont = 0
+        }
+        ELSE {
+            IF set_load(ct, i) == tag && set_load(civ, i) == iv && set_load(css, i) == ss && set_load(csl, i) == sl {
+                found = i
+                cont = 0
+            }
+            i = i + 1
+        }
+    }
+    IF found < 0 {
+        set_store(ct, ncp, tag)
+        set_store(civ, ncp, iv)
+        set_store(css, ncp, ss)
+        set_store(csl, ncp, sl)
+        found = ncp
+        ncp = ncp + 1
+    }
+    emit_uv(0, found)
+}
+FUNC push_int(v : int<64>) {
+    IF v >= 0 && v <= 15 {
+        emit_imm(v)
+    }
+    ELSE {
+        push_const(0, v, 0, 0)
+    }
+}
+FUNC global_addr(ns_ : int<64>, nl_ : int<64>, ts_ : int<64>, tl_ : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        IF i >= nsym {
+            cont = 0
+        }
+        ELSE {
+            IF set_load(sy_nl, i) == nl_ && slice_eq2(set_load(sy_ns, i), nl_, ns_, nl_) == 1 {
+                RETURN set_load(sy_ad, i)
+            }
+            i = i + 1
+        }
+    }
+    set_store(sy_ns, nsym, ns_)
+    set_store(sy_nl, nsym, nl_)
+    set_store(sy_ad, nsym, addr_next)
+    set_store(sy_ts, nsym, ts_)
+    set_store(sy_tl, nsym, tl_)
+    nsym = nsym + 1
+    DECL r : int<64> = addr_next
+    addr_next = addr_next + 8
+    RETURN r
+}
+FUNC find_addr(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nsym {
+        IF set_load(sy_nl, i) == l && slice_eq2(set_load(sy_ns, i), l, s, l) == 1 {
+            RETURN set_load(sy_ad, i)
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC alias_lookup(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nalias {
+        IF set_load(al_l, i) == l && slice_eq2(set_load(al_s, i), l, s, l) == 1 {
+            RETURN set_load(al_v, i)
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC fn_lookup(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nfunc {
+        IF set_load(fn_l, i) == l && slice_eq2(set_load(fn_s, i), l, s, l) == 1 {
+            RETURN i
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC fn_register(s : int<64>, l : int<64>, argc : int<64>) : int<64> {
+    DECL i : int<64> = fn_lookup(s, l)
+    IF i >= 0 {
+        RETURN i
+    }
+    set_store(fn_s, nfunc, s)
+    set_store(fn_l, nfunc, l)
+    set_store(fn_ac, nfunc, argc)
+    set_store(fn_nl, nfunc, argc)
+    set_store(fn_cs, nfunc, 0)
+    nfunc = nfunc + 1
+    RETURN nfunc - 1
+}
+FUNC sp_builtin(s : int<64>, l : int<64>) : int<64> {
+    IF slice_eq_b(s, l, strbuf("atomic_add")) == 1 {
+        RETURN 61
+    }
+    IF slice_eq_b(s, l, strbuf("atomic_cas")) == 1 {
+        RETURN 62
+    }
+    IF slice_eq_b(s, l, strbuf("fence")) == 1 {
+        RETURN 63
+    }
+    IF slice_eq_b(s, l, strbuf("lock")) == 1 {
+        RETURN 64
+    }
+    IF slice_eq_b(s, l, strbuf("unlock")) == 1 {
+        RETURN 65
+    }
+    IF slice_eq_b(s, l, strbuf("thread_id")) == 1 {
+        RETURN 68
+    }
+    IF slice_eq_b(s, l, strbuf("peek")) == 1 {
+        RETURN 69
+    }
+    IF slice_eq_b(s, l, strbuf("poke")) == 1 {
+        RETURN 70
+    }
+    IF slice_eq_b(s, l, strbuf("port_in")) == 1 {
+        RETURN 71
+    }
+    IF slice_eq_b(s, l, strbuf("port_out")) == 1 {
+        RETURN 72
+    }
+    RETURN -1
+}
+FUNC builtin_id(s : int<64>, l : int<64>) : int<64> {
+    IF slice_eq_b(s, l, strbuf("print")) == 1 {
+        RETURN 0
+    }
+    IF slice_eq_b(s, l, strbuf("set_load")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("set_store")) == 1 {
+        RETURN 2
+    }
+    IF slice_eq_b(s, l, strbuf("buf_load")) == 1 {
+        RETURN 3
+    }
+    IF slice_eq_b(s, l, strbuf("buf_store")) == 1 {
+        RETURN 4
+    }
+    IF slice_eq_b(s, l, strbuf("buf_load_f")) == 1 {
+        RETURN 5
+    }
+    IF slice_eq_b(s, l, strbuf("buf_store_f")) == 1 {
+        RETURN 6
+    }
+    IF slice_eq_b(s, l, strbuf("field_load")) == 1 {
+        RETURN 7
+    }
+    IF slice_eq_b(s, l, strbuf("field_store")) == 1 {
+        RETURN 8
+    }
+    IF slice_eq_b(s, l, strbuf("field_buf")) == 1 {
+        RETURN 9
+    }
+    IF slice_eq_b(s, l, strbuf("len")) == 1 {
+        RETURN 10
+    }
+    IF slice_eq_b(s, l, strbuf("abs")) == 1 {
+        RETURN 11
+    }
+    IF slice_eq_b(s, l, strbuf("min")) == 1 {
+        RETURN 12
+    }
+    IF slice_eq_b(s, l, strbuf("max")) == 1 {
+        RETURN 13
+    }
+    IF slice_eq_b(s, l, strbuf("clamp")) == 1 {
+        RETURN 14
+    }
+    IF slice_eq_b(s, l, strbuf("sqrt")) == 1 {
+        RETURN 15
+    }
+    IF slice_eq_b(s, l, strbuf("pow")) == 1 {
+        RETURN 16
+    }
+    IF slice_eq_b(s, l, strbuf("transform")) == 1 {
+        RETURN 17
+    }
+    IF slice_eq_b(s, l, strbuf("make_image")) == 1 {
+        RETURN 18
+    }
+    IF slice_eq_b(s, l, strbuf("source_a")) == 1 {
+        RETURN 19
+    }
+    IF slice_eq_b(s, l, strbuf("source_b")) == 1 {
+        RETURN 20
+    }
+    IF slice_eq_b(s, l, strbuf("save")) == 1 {
+        RETURN 21
+    }
+    IF slice_eq_b(s, l, strbuf("load")) == 1 {
+        RETURN 22
+    }
+    IF slice_eq_b(s, l, strbuf("kernel3")) == 1 {
+        RETURN 23
+    }
+    IF slice_eq_b(s, l, strbuf("sobelx")) == 1 {
+        RETURN 24
+    }
+    IF slice_eq_b(s, l, strbuf("fnv1a")) == 1 {
+        RETURN 25
+    }
+    IF slice_eq_b(s, l, strbuf("f64bits")) == 1 {
+        RETURN 26
+    }
+    IF slice_eq_b(s, l, strbuf("strbuf")) == 1 {
+        RETURN 27
+    }
+    IF slice_eq_b(s, l, strbuf("arg")) == 1 {
+        RETURN 28
+    }
+    IF slice_eq_b(s, l, strbuf("slice")) == 1 {
+        RETURN 29
+    }
+    IF slice_eq_b(s, l, strbuf("mkstr")) == 1 {
+        RETURN 30
+    }
+    IF slice_eq_b(s, l, strbuf("sha256")) == 1 {
+        RETURN 31
+    }
+    IF slice_eq_b(s, l, strbuf("sys_ms")) == 1 {
+        RETURN 32
+    }
+    IF slice_eq_b(s, l, strbuf("data_new")) == 1 {
+        RETURN 33
+    }
+    IF slice_eq_b(s, l, strbuf("cos")) == 1 {
+        RETURN 34
+    }
+    IF slice_eq_b(s, l, strbuf("sin")) == 1 {
+        RETURN 35
+    }
+    IF slice_eq_b(s, l, strbuf("sys_rand")) == 1 {
+        RETURN 36
+    }
+    IF slice_eq_b(s, l, strbuf("net_connect")) == 1 {
+        RETURN 37
+    }
+    IF slice_eq_b(s, l, strbuf("net_send")) == 1 {
+        RETURN 38
+    }
+    IF slice_eq_b(s, l, strbuf("net_recv")) == 1 {
+        RETURN 39
+    }
+    IF slice_eq_b(s, l, strbuf("net_close")) == 1 {
+        RETURN 40
+    }
+    IF slice_eq_b(s, l, strbuf("call_fn")) == 1 {
+        RETURN 41
+    }
+    IF slice_eq_b(s, l, strbuf("exp")) == 1 {
+        RETURN 42
+    }
+    IF slice_eq_b(s, l, strbuf("log")) == 1 {
+        RETURN 43
+    }
+    IF slice_eq_b(s, l, strbuf("mmap")) == 1 {
+        RETURN 44
+    }
+    IF slice_eq_b(s, l, strbuf("mmap_buf")) == 1 {
+        RETURN 45
+    }
+    IF slice_eq_b(s, l, strbuf("msync")) == 1 {
+        RETURN 46
+    }
+    IF slice_eq_b(s, l, strbuf("dma_transfer")) == 1 {
+        RETURN 47
+    }
+    IF slice_eq_b(s, l, strbuf("ioport_read")) == 1 {
+        RETURN 48
+    }
+    IF slice_eq_b(s, l, strbuf("ioport_write")) == 1 {
+        RETURN 49
+    }
+    IF slice_eq_b(s, l, strbuf("interrupt_register")) == 1 {
+        RETURN 50
+    }
+    IF slice_eq_b(s, l, strbuf("interrupt_raise")) == 1 {
+        RETURN 51
+    }
+    IF slice_eq_b(s, l, strbuf("fn_id")) == 1 {
+        RETURN 52
+    }
+    RETURN -1
+}
+FUNC is_void_builtin(s : int<64>, l : int<64>) : int<64> {
+    IF slice_eq_b(s, l, strbuf("fence")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("lock")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("unlock")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("poke")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("port_out")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("print")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("set_store")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("buf_store")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("buf_store_f")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("field_store")) == 1 {
+        RETURN 1
+    }
+    IF slice_eq_b(s, l, strbuf("save")) == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC local_lookup(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nlocs {
+        IF set_load(lc_sc, i) == scope && set_load(lc_l, i) == l && slice_eq2(set_load(lc_s, i), l, s, l) == 1 {
+            RETURN i
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC alloc_local(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = local_lookup(s, l)
+    IF i < 0 {
+        set_store(lc_s, nlocs, s)
+        set_store(lc_l, nlocs, l)
+        set_store(lc_sc, nlocs, scope)
+        i = nlocs
+        nlocs = nlocs + 1
+    }
+    IF i >= cur_nl {
+        cur_nl = i + 1
+    }
+    RETURN i
+}
+FUNC set_vtype(s : int<64>, l : int<64>, t : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < nvt {
+        IF set_load(vt_l, i) == l && set_load(vt_sc, i) == scope && slice_eq2(set_load(vt_s, i), l, s, l) == 1 {
+            set_store(vt_t, i, t)
+            RETURN 0
+        }
+        i = i + 1
+    }
+    set_store(vt_s, nvt, s)
+    set_store(vt_l, nvt, l)
+    set_store(vt_t, nvt, t)
+    set_store(vt_sc, nvt, scope)
+    nvt = nvt + 1
+}
+FUNC vtype_of(s : int<64>, l : int<64>) : int<64> {
+    DECL best : int<64> = -1
+    DECL i : int<64> = 0
+    WHILE i < nvt {
+        IF set_load(vt_l, i) == l && slice_eq2(set_load(vt_s, i), l, s, l) == 1 {
+            IF set_load(vt_sc, i) == scope {
+                RETURN set_load(vt_t, i)
+            }
+            IF best < 0 {
+                best = i
+            }
+        }
+        i = i + 1
+    }
+    IF best >= 0 {
+        RETURN set_load(vt_t, best)
+    }
+    RETURN -1
+}
+FUNC meta_index(s : int<64>, l : int<64>) : int<64> {
+    IF l != 1 {
+        RETURN -1
+    }
+    DECL c : int<64> = bget(src, s)
+    IF c == 105 {
+        RETURN 0
+    }
+    IF c == 106 {
+        RETURN 1
+    }
+    IF c == 107 {
+        RETURN 2
+    }
+    IF c == 108 {
+        RETURN 3
+    }
+    IF c == 109 {
+        RETURN 4
+    }
+    IF c == 110 {
+        RETURN 5
+    }
+    IF c == 112 {
+        RETURN 6
+    }
+    IF c == 113 {
+        RETURN 7
+    }
+    RETURN -1
+}
+FUNC gv_load(s : int<64>, l : int<64>) {
+    DECL li : int<64> = local_lookup(s, l)
+    IF li >= 0 {
+        emit_uv(59, li)
+    }
+    ELSE {
+        DECL al : int<64> = alias_lookup(s, l)
+        IF al >= 0 {
+            emit_uv(40, al)
+        }
+        ELSE {
+            emit_uv(40, global_addr(s, l, 0, 0))
+        }
+    }
+}
+FUNC gv_store(s : int<64>, l : int<64>) {
+    DECL li : int<64> = local_lookup(s, l)
+    IF li >= 0 {
+        emit_uv(60, li)
+    }
+    ELSE {
+        DECL al : int<64> = alias_lookup(s, l)
+        IF al >= 0 {
+            emit_uv(41, al)
+        }
+        ELSE {
+            emit_uv(41, global_addr(s, l, 0, 0))
+        }
+    }
+}
+FUNC call_type(s : int<64>, l : int<64>) : int<64> {
+    IF slice_eq_b(s, l, strbuf("strbuf")) == 1 {
+        RETURN ty_buf
+    }
+    IF slice_eq_b(s, l, strbuf("mkstr")) == 1 {
+        RETURN ty_buf
+    }
+    IF slice_eq_b(s, l, strbuf("mmap_buf")) == 1 {
+        RETURN ty_buf
+    }
+    IF slice_eq_b(s, l, strbuf("load")) == 1 {
+        RETURN ty_buf
+    }
+    IF slice_eq_b(s, l, strbuf("slice")) == 1 {
+        RETURN ty_buf
+    }
+    DECL i : int<64> = 0
+    WHILE i < nfret {
+        IF set_load(fn_ret_l, i) == l && slice_eq2(set_load(fn_ret_s, i), l, s, l) == 1 {
+            RETURN set_load(fn_ret_t, i)
+        }
+        i = i + 1
+    }
+    RETURN -1
+}
+FUNC value(n : int<64>) {
+    DECL k : int<64> = en_k[n]
+    IF k == 0 {
+        IF en_a[n] == 0 {
+            push_int(en_b[n])
+        }
+        ELSE IF en_a[n] == 1 {
+            push_const(1, en_f[n], 0, 0)
+        }
+        ELSE IF en_a[n] == 2 {
+            push_const(2, 0, en_b[n], en_c[n])
+        }
+        ELSE IF en_a[n] == 3 {
+            push_const(3, 0, 0, 0)
+        }
+        ELSE {
+            push_const(4, en_b[n], 0, 0)
+        }
+    }
+    ELSE IF k == 1 {
+        gv_load(en_a[n], en_b[n])
+    }
+    ELSE IF k == 2 {
+        DECL mi : int<64> = meta_index(en_a[n], en_b[n])
+        emit_uv(54, cur_nd - 1 - mi)
+    }
+    ELSE IF k == 4 {
+        value(en_a[n])
+        emit0(en_c[n])
+    }
+    ELSE IF k == 3 {
+        value(en_a[n])
+        value(en_b[n])
+        emit0(en_c[n])
+    }
+    ELSE IF k == 6 {
+        DECL tgt : int<64> = en_a[n]
+        DECL ix : int<64> = en_b[n]
+        IF en_k[tgt] == 7 {
+            value(en_a[tgt])
+            push_const(2, 0, en_b[tgt], en_c[tgt])
+            emit_uv(35, 9)
+            value(ix)
+            push_int(1)
+            emit_uv(35, 3)
+            RETURN 0
+        }
+        DECL tr : int<64> = vtype_of(en_a[tgt], en_b[tgt])
+        IF tr < 0 && en_k[tgt] == 5 {
+            tr = call_type(en_a[tgt], en_b[tgt])
+        }
+        IF en_k[tgt] == 5 {
+            value(tgt)
+        } ELSE {
+            gv_load(en_a[tgt], en_b[tgt])
+        }
+        value(ix)
+        DECL trk : int<64> = -1
+        IF tr >= 0 {
+            trk = set_load(tp_kind, tr)
+        }
+        IF trk == 2 {
+            push_int(set_load(tp_stride, tr))
+            IF set_load(tp_efl, tr) == 1 {
+                emit_uv(35, 5)
+            }
+            ELSE {
+                emit_uv(35, 3)
+            }
+        }
+        ELSE {
+            emit_uv(35, 1)
+        }
+    }
+    ELSE IF k == 7 {
+        value(en_a[n])
+        push_const(2, 0, en_b[n], en_c[n])
+        emit_uv(35, 7)
+    }
+    ELSE IF k == 5 {
+        DECL argc : int<64> = en_c[n]
+        DECL first : int<64> = en_d[n]
+        DECL i : int<64> = 0
+        WHILE i < argc {
+            value(set_load(ca_v, first + i))
+            i = i + 1
+        }
+        DECL spb : int<64> = sp_builtin(en_a[n], en_b[n])
+        IF spb > 0 {
+            emit0(spb)
+            RETURN 0
+        }
+        DECL bid : int<64> = builtin_id(en_a[n], en_b[n])
+        DECL fid : int<64> = fn_lookup(en_a[n], en_b[n])
+        IF bid >= 0 {
+            emit_uv(35, bid)
+        }
+        ELSE IF fid >= 0 {
+            emit_uv(35, 53 + fid)
+        }
+        ELSE {
+            errc = 1
+        }
+    }
+}
+FUNC idx_store(tgt : int<64>, ix : int<64>, vn : int<64>) {
+    IF en_k[tgt] == 7 {
+        value(en_a[tgt])
+        push_const(2, 0, en_b[tgt], en_c[tgt])
+        emit_uv(35, 9)
+        value(ix)
+        push_int(1)
+        value(vn)
+        emit_uv(35, 4)
+        RETURN 0
+    }
+    DECL tr : int<64> = vtype_of(en_a[tgt], en_b[tgt])
+    IF tr < 0 && en_k[tgt] == 5 {
+        tr = call_type(en_a[tgt], en_b[tgt])
+    }
+    IF tr >= 0 {
+        IF set_load(tp_kind, tr) == 2 {
+            IF en_k[tgt] == 5 {
+                value(tgt)
+            } ELSE {
+                gv_load(en_a[tgt], en_b[tgt])
+            }
+            value(ix)
+            push_int(set_load(tp_stride, tr))
+            value(vn)
+            IF set_load(tp_efl, tr) == 1 {
+                emit_uv(35, 6)
+            }
+            ELSE {
+                emit_uv(35, 4)
+            }
+            RETURN 0
+        }
+    }
+    gv_load(en_a[tgt], en_b[tgt])
+    value(ix)
+    value(vn)
+    emit_uv(35, 2)
+}
+FUNC block_of(si : int<64>, which : int<64>, h : int<64>, n : int<64>) : int<64> {
+    IF which == 0 {
+        RETURN set_load(st_k0, si)
+    }
+    RETURN set_load(st_k1, si)
+}
+FUNC collect_locals(si : int<64>, which : int<64>) {
+    DECL h : int<64> = block_of(si, which, 0, 0)
+    DECL n : int<64> = 0
+    IF which == 0 {
+        n = set_load(st_k0n, si)
+    }
+    ELSE {
+        n = set_load(st_k1n, si)
+    }
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL ci : int<64> = set_load(kids, h + i)
+        DECL k : int<64> = st_k[ci]
+        IF k == 0 {
+            alloc_local(st_a[ci], st_b[ci])
+        }
+        ELSE IF k == 3 {
+            collect_locals(ci, 0)
+        }
+        ELSE IF k == 4 {
+            collect_locals(ci, 0)
+            collect_locals(ci, 1)
+        }
+        ELSE IF k == 2 {
+            collect_locals(ci, 0)
+        }
+        i = i + 1
+    }
+}
+FUNC gen_block(si : int<64>, which : int<64>) {
+    DECL h : int<64> = block_of(si, which, 0, 0)
+    DECL n : int<64> = 0
+    IF which == 0 {
+        n = set_load(st_k0n, si)
+    }
+    ELSE {
+        n = set_load(st_k1n, si)
+    }
+    DECL i : int<64> = 0
+    WHILE i < n {
+        gen_stmt(set_load(kids, h + i))
+        i = i + 1
+    }
+}
+DECL DIMLESS : int<64> = 1010100   
+FUNC dim_pack(m : int<64>, l : int<64>, t : int<64>) : int<64> {
+    RETURN ((m + 100) * 10000) + ((l + 100) * 100) + (t + 100)
+}
+FUNC dim_un_m(d : int<64>) : int<64> {
+    RETURN (d //// 10000) - 100
+}
+FUNC dim_un_l(d : int<64>) : int<64> {
+    RETURN ((d //// 100) % 100) - 100
+}
+FUNC dim_un_t(d : int<64>) : int<64> {
+    RETURN (d % 100) - 100
+}
+FUNC dim_of(e : int<64>) : int<64> {
+    DECL k : int<64> = en_k[e]
+    IF k == 0 {
+        RETURN DIMLESS
+    }
+    IF k == 1 {
+        DECL tr : int<64> = vtype_of(en_a[e], en_b[e])
+        IF tr >= 0 {
+            IF set_load(tp_dim, tr) != 0 {
+                RETURN set_load(tp_dim, tr)
+            }
+        }
+        RETURN DIMLESS
+    }
+    IF k == 3 {
+        DECL dl : int<64> = dim_of(en_a[e])
+        DECL dr : int<64> = dim_of(en_b[e])
+        IF dl < 0 || dr < 0 {
+            RETURN -1
+        }
+        DECL op : int<64> = en_c[e]
+        IF op == 10 || op == 13 {
+            RETURN dim_pack(dim_un_m(dl) + dim_un_m(dr), dim_un_l(dl) + dim_un_l(dr), dim_un_t(dl) + dim_un_t(dr))
+        }
+        IF op == 11 || op == 56 {
+            RETURN dim_pack(dim_un_m(dl) - dim_un_m(dr), dim_un_l(dl) - dim_un_l(dr), dim_un_t(dl) - dim_un_t(dr))
+        }
+        IF op == 8 || op == 9 {
+            IF dl != dr {
+                errc = 1
+                RETURN -1
+            }
+            RETURN dl
+        }
+        RETURN DIMLESS
+    }
+    IF k == 4 {
+        RETURN DIMLESS
+    }
+    RETURN -1
+}
+FUNC pat_is_meta(e : int<64>) : int<64> {
+    IF en_k[e] == 2 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC pat_mpos(e : int<64>) : int<64> {
+    RETURN meta_index(en_a[e], en_b[e])
+}
+FUNC pat_cval(e : int<64>) : int<64> {
+    IF en_k[e] == 0 && en_a[e] == 0 {
+        RETURN en_b[e]
+    }
+    IF en_k[e] == 1 {
+        DECL ci : int<64> = cn_lookup(en_a[e], en_b[e])
+        IF ci >= 0 {
+            RETURN set_load(cn_v, ci)
+        }
+    }
+    RETURN -1
+}
+FUNC pat_is_mul(e : int<64>) : int<64> {
+    IF en_k[e] == 3 && en_c[e] == 10 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC pat_is_add(e : int<64>) : int<64> {
+    IF en_k[e] == 3 && en_c[e] == 8 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC pat_lin(e : int<64>, m1 : int<64>, m2 : int<64>, N : int<64>) : int<64> {
+    IF pat_is_add(e) == 0 {
+        RETURN 0
+    }
+    DECL l : int<64> = en_a[e]
+    DECL r : int<64> = en_b[e]
+    IF pat_is_mul(l) == 1 && pat_is_meta(en_a[l]) == 1 && pat_mpos(en_a[l]) == m1 && pat_cval(en_b[l]) == N && pat_is_meta(r) == 1 && pat_mpos(r) == m2 {
+        RETURN 1
+    }
+    IF pat_is_mul(r) == 1 && pat_is_meta(en_a[r]) == 1 && pat_mpos(en_a[r]) == m1 && pat_cval(en_b[r]) == N && pat_is_meta(l) == 1 && pat_mpos(l) == m2 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC pat_try_matmul(si : int<64>, dstart : int<64>) : int<64> {
+    IF set_load(st_k0n, si) != 1 {
+        RETURN 0
+    }
+    ceok = 1
+    DECL N : int<64> = c_eval(set_load(dm_e, dstart))
+    IF ceok == 0 {
+        RETURN 0
+    }
+    DECL d : int<64> = 0
+    WHILE d < 3 {
+        ceok = 1
+        DECL s0 : int<64> = c_eval(set_load(dm_s, dstart + d))
+        DECL e0 : int<64> = c_eval(set_load(dm_e, dstart + d))
+        IF ceok == 0 || s0 != 0 || e0 != N {
+            RETURN 0
+        }
+        d = d + 1
+    }
+    DECL h : int<64> = block_of(si, 0, 0, 0)
+    DECL st0 : int<64> = set_load(kids, h)
+    IF st_k[st0] != 1 || st_b[st0] != 8 {
+        RETURN 0
+    }
+    DECL lhs : int<64> = st_a[st0]
+    DECL rhs : int<64> = st_c[st0]
+    IF en_k[lhs] != 6 || en_k[rhs] != 3 || en_c[rhs] != 10 {
+        RETURN 0
+    }
+    DECL tgt : int<64> = en_a[lhs]
+    DECL ix : int<64> = en_b[lhs]
+    IF en_k[tgt] != 1 || pat_lin(ix, 0, 1, N) == 0 {
+        RETURN 0
+    }
+    DECL A : int<64> = en_a[rhs]
+    DECL B : int<64> = en_b[rhs]
+    IF en_k[A] != 6 || en_k[B] != 6 {
+        RETURN 0
+    }
+    DECL av : int<64> = en_a[A]
+    DECL bv : int<64> = en_a[B]
+    IF en_k[av] != 1 || en_k[bv] != 1 {
+        RETURN 0
+    }
+    IF pat_lin(en_b[A], 0, 2, N) == 0 || pat_lin(en_b[B], 2, 1, N) == 0 {
+        RETURN 0
+    }
+    value(tgt)
+    value(av)
+    value(bv)
+    push_int(N)
+    emit_uv2(47, 0, 4)
+    set_store(pat_ent, npat, 0)
+    npat = npat + 1
+    pat_N = N
+    RETURN 1
+}
+FUNC pat_meta_add(e : int<64>, m1 : int<64>, m2 : int<64>) : int<64> {
+    IF en_k[e] == 3 && en_c[e] == 8 {
+        DECL l : int<64> = en_a[e]
+        DECL r : int<64> = en_b[e]
+        IF (pat_is_meta(l) == 1 && pat_mpos(l) == m1 && pat_is_meta(r) == 1 && pat_mpos(r) == m2) {
+            RETURN 1
+        }
+        IF (pat_is_meta(l) == 1 && pat_mpos(l) == m2 && pat_is_meta(r) == 1 && pat_mpos(r) == m1) {
+            RETURN 1
+        }
+    }
+    RETURN 0
+}
+FUNC pat_conv_out(e : int<64>, OW : int<64>) : int<64> {
+    RETURN pat_lin(e, 0, 1, OW)
+}
+FUNC pat_conv_kern(e : int<64>, K : int<64>) : int<64> {
+    IF pat_is_add(e) == 0 {
+        RETURN 0
+    }
+    DECL l : int<64> = en_a[e]
+    DECL r : int<64> = en_b[e]
+    IF pat_is_mul(l) == 1 && pat_is_meta(en_a[l]) == 1 && pat_mpos(en_a[l]) == 2 && pat_cval(en_b[l]) == K && pat_is_meta(r) == 1 && pat_mpos(r) == 3 {
+        RETURN 1
+    }
+    IF pat_is_mul(r) == 1 && pat_is_meta(en_a[r]) == 1 && pat_mpos(en_a[r]) == 2 && pat_cval(en_b[r]) == K && pat_is_meta(l) == 1 && pat_mpos(l) == 3 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC pat_try_conv(si : int<64>, dstart : int<64>) : int<64> {
+    IF set_load(st_k0n, si) != 1 {
+        RETURN 0
+    }
+    DECL OH : int<64> = -1
+    DECL OW : int<64> = -1
+    DECL K : int<64> = -1
+    DECL d : int<64> = 0
+    WHILE d < 4 {
+        ceok = 1
+        DECL s0 : int<64> = c_eval(set_load(dm_s, dstart + d))
+        DECL e0 : int<64> = c_eval(set_load(dm_e, dstart + d))
+        IF ceok == 0 || s0 != 0 {
+            RETURN 0
+        }
+        IF d == 0 {
+            OH = e0
+        } ELSE IF d == 1 {
+            OW = e0
+        } ELSE {
+            IF K < 0 {
+                K = e0
+            } ELSE IF e0 != K {
+                RETURN 0
+            }
+        }
+        d = d + 1
+    }
+    IF OH <= 0 || OW <= 0 || K <= 0 {
+        RETURN 0
+    }
+    DECL h : int<64> = block_of(si, 0, 0, 0)
+    DECL st0 : int<64> = set_load(kids, h)
+    IF st_k[st0] != 1 || st_b[st0] != 8 {
+        RETURN 0
+    }
+    DECL lhs : int<64> = st_a[st0]
+    DECL rhs : int<64> = st_c[st0]
+    IF en_k[lhs] != 6 || en_k[rhs] != 3 || en_c[rhs] != 10 {
+        RETURN 0
+    }
+    DECL tgt : int<64> = en_a[lhs]
+    DECL ix : int<64> = en_b[lhs]
+    IF en_k[tgt] != 1 || pat_conv_out(ix, OW) == 0 {
+        RETURN 0
+    }
+    DECL A : int<64> = en_a[rhs]
+    DECL B : int<64> = en_b[rhs]
+    IF en_k[A] != 6 || en_k[B] != 6 {
+        RETURN 0
+    }
+    DECL av : int<64> = en_a[A]
+    DECL bv : int<64> = en_a[B]
+    IF en_k[av] != 1 || en_k[bv] != 1 {
+        RETURN 0
+    }
+    DECL Aix : int<64> = en_b[A]
+    DECL iwv : int<64> = -1
+    IF pat_is_add(Aix) == 1 && pat_is_mul(en_a[Aix]) == 1 && pat_meta_add(en_a[en_a[Aix]], 0, 2) == 1 && pat_meta_add(en_b[Aix], 1, 3) == 1 {
+        iwv = pat_cval(en_b[en_a[Aix]])
+    } ELSE IF pat_is_add(Aix) == 1 && pat_is_mul(en_b[Aix]) == 1 && pat_meta_add(en_a[en_b[Aix]], 0, 2) == 1 && pat_meta_add(en_a[Aix], 1, 3) == 1 {
+        iwv = pat_cval(en_b[en_b[Aix]])
+    }
+    IF iwv < 0 {
+        RETURN 0
+    }
+    IF pat_conv_kern(en_b[B], K) == 0 {
+        RETURN 0
+    }
+    value(tgt)
+    value(av)
+    value(bv)
+    push_int(OH)
+    push_int(OW)
+    push_int(K)
+    push_int(iwv)
+    emit_uv2(47, 1, 7)
+    set_store(pat_ent, npat, 1)
+    npat = npat + 1
+    pat_oh = OH
+    pat_ow = OW
+    pat_k = K
+    pat_iw = iwv
+    RETURN 1
+}
+FUNC dce_mark(s : int<64>, l : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < ndce {
+        IF set_load(dce_ul, i) == l && slice_eq2(set_load(dce_us, i), l, s, l) == 1 {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    set_store(dce_us, ndce, s)
+    set_store(dce_ul, ndce, l)
+    ndce = ndce + 1
+    RETURN 0
+}
+FUNC dce_has(s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < ndce {
+        IF set_load(dce_ul, i) == l && slice_eq2(set_load(dce_us, i), l, s, l) == 1 {
+            RETURN 1
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+FUNC dce_mark_expr(e : int<64>) {
+    DECL k : int<64> = en_k[e]
+    IF k == 1 {
+        dce_mark(en_a[e], en_b[e])
+    }
+    ELSE IF k == 3 || k == 4 || k == 6 {
+        dce_mark_expr(en_a[e])
+        IF k == 3 || k == 6 {
+            dce_mark_expr(en_b[e])
+        }
+    }
+    ELSE IF k == 5 {
+        DECL i : int<64> = 0
+        WHILE i < en_c[e] {
+            dce_mark_expr(set_load(ca_v, en_d[e] + i))
+            i = i + 1
+        }
+    }
+}
+FUNC dce_walk_block(owner : int<64>) {
+    DECL h : int<64> = block_of(owner, 0, 0, 0)
+    DECL n : int<64> = set_load(st_k0n, owner)
+    DECL i : int<64> = 0
+    WHILE i < n {
+        dce_collect_stmt(set_load(kids, h + i))
+        i = i + 1
+    }
+}
+FUNC dce_walk_else(owner : int<64>) {
+    DECL h : int<64> = block_of(owner, 1, 0, 0)
+    DECL n : int<64> = set_load(st_k1n, owner)
+    DECL i : int<64> = 0
+    WHILE i < n {
+        dce_collect_stmt(set_load(kids, h + i))
+        i = i + 1
+    }
+}
+FUNC dce_collect_stmt(si : int<64>) {
+    DECL k : int<64> = st_k[si]
+    IF k == 0 {
+        IF st_d[si] >= 0 {
+            dce_mark_expr(st_d[si])
+        }
+    }
+    ELSE IF k == 1 {
+        IF en_k[st_a[si]] == 1 {
+            DECL mi2 : int<64> = 0
+            DECL mgot : int<64> = 0
+            WHILE mi2 < nmut && mgot == 0 {
+                IF set_load(mut_l, mi2) == en_b[st_a[si]] && slice_eq2(set_load(mut_s, mi2), en_b[st_a[si]], en_a[st_a[si]], en_b[st_a[si]]) == 1 {
+                    mgot = 1
+                }
+                mi2 = mi2 + 1
+            }
+            IF mgot == 0 {
+                set_store(mut_s, nmut, en_a[st_a[si]])
+                set_store(mut_l, nmut, en_b[st_a[si]])
+                nmut = nmut + 1
+            }
+        }
+        dce_mark_expr(st_a[si])
+        dce_mark_expr(st_c[si])
+    }
+    ELSE IF k == 2 {
+        DECL dstart : int<64> = st_c[si]
+        DECL ndim : int<64> = st_d[si]
+        DECL d : int<64> = 0
+        WHILE d < ndim {
+            dce_mark_expr(set_load(dm_s, dstart + d))
+            dce_mark_expr(set_load(dm_e, dstart + d))
+            d = d + 1
+        }
+        dce_walk_block(si)
+    }
+    ELSE IF k == 3 {
+        dce_mark_expr(st_a[si])
+        dce_walk_block(si)
+    }
+    ELSE IF k == 11 {
+        dce_mark_expr(st_a[si])
+        dce_walk_block(si)
+    }
+    ELSE IF k == 4 {
+        dce_mark_expr(st_a[si])
+        dce_walk_block(si)
+        dce_walk_else(si)
+    }
+    ELSE IF k == 5 {
+        dce_walk_block(si)
+    }
+    ELSE IF k == 6 || k == 7 || k == 9 {
+        dce_mark_expr(st_a[si])
+    }
+    ELSE IF k == 10 {
+        dce_mark(st_c[si], st_d[si])
+    }
+}
+FUNC gen_stmt(si : int<64>) {
+    DECL k : int<64> = st_k[si]
+    IF k == 0 {
+        set_vtype(st_a[si], st_b[si], st_c[si])
+        IF set_load(tp_dim, st_c[si]) != 0 && st_d[si] >= 0 {
+            DECL ddecl : int<64> = dim_of(st_d[si])
+            IF ddecl >= 0 && ddecl != DIMLESS && ddecl != set_load(tp_dim, st_c[si]) {
+                errc = 1
+            }
+        }
+        IF local_lookup(st_a[si], st_b[si]) < 0 {
+            global_addr(st_a[si], st_b[si], set_load(tp_ss, st_c[si]), set_load(tp_sl, st_c[si]))
+        }
+        IF st_d[si] >= 0 {
+            DECL dce_skip : int<64> = 0
+            IF elim_mode != 0 && local_lookup(st_a[si], st_b[si]) < 0 {
+                IF en_k[st_d[si]] == 0 && en_a[st_d[si]] >= 0 && en_a[st_d[si]] <= 4 {
+                    IF dce_has(st_a[si], st_b[si]) != 1 {
+                        dce_skip = 1
+                    }
+                }
+            }
+            IF dce_skip == 0 {
+                IF !(en_k[st_d[si]] == 0 && en_a[st_d[si]] == 3) {
+                    value(st_d[si])
+                    gv_store(st_a[si], st_b[si])
+                }
+            }
+        }
+    }
+    ELSE IF k == 1 {
+        DECL lhs : int<64> = st_a[si]
+        DECL rhs : int<64> = st_c[si]
+        DECL compound : int<64> = st_b[si]
+        IF en_k[lhs] == 1 {
+            DECL ltr : int<64> = vtype_of(en_a[lhs], en_b[lhs])
+            IF ltr >= 0 {
+                IF set_load(tp_dim, ltr) != 0 {
+                    DECL rd2 : int<64> = dim_of(rhs)
+                    IF rd2 >= 0 && rd2 != DIMLESS && rd2 != set_load(tp_dim, ltr) {
+                        errc = 1
+                    }
+                }
+            }
+            IF compound != 0 {
+                gv_load(en_a[lhs], en_b[lhs])
+                value(rhs)
+                emit0(compound)
+            }
+            ELSE {
+                value(rhs)
+            }
+            gv_store(en_a[lhs], en_b[lhs])
+        }
+        ELSE IF en_k[lhs] == 6 {
+            DECL tgt : int<64> = en_a[lhs]
+            DECL ix : int<64> = en_b[lhs]
+            IF compound != 0 {
+                DECL tr : int<64> = vtype_of(en_a[tgt], en_b[tgt])
+                gv_load(en_a[tgt], en_b[tgt])
+                value(ix)
+                DECL trk : int<64> = -1
+                IF tr >= 0 {
+                    trk = set_load(tp_kind, tr)
+                }
+                IF trk == 2 {
+                    push_int(set_load(tp_stride, tr))
+                    IF set_load(tp_efl, tr) == 1 {
+                        emit_uv(35, 5)
+                    }
+                    ELSE {
+                        emit_uv(35, 3)
+                    }
+                }
+                ELSE {
+                    emit_uv(35, 1)
+                }
+                value(rhs)
+                emit0(compound)
+                DECL tsl : int<64> = alloc_local(1, 1)
+                emit_uv(60, tsl)
+                gv_load(en_a[tgt], en_b[tgt])
+                value(ix)
+                IF trk == 2 {
+                    push_int(set_load(tp_stride, tr))
+                    emit_uv(59, tsl)
+                    IF set_load(tp_efl, tr) == 1 {
+                        emit_uv(35, 6)
+                    }
+                    ELSE {
+                        emit_uv(35, 4)
+                    }
+                }
+                ELSE {
+                    emit_uv(59, tsl)
+                    emit_uv(35, 2)
+                }
+            }
+            ELSE {
+                idx_store(tgt, ix, rhs)
+            }
+        }
+        ELSE IF en_k[lhs] == 7 {
+            IF compound != 0 {
+                value(en_a[lhs])
+                push_const(2, 0, en_b[lhs], en_c[lhs])
+                emit_uv(35, 7)
+                value(rhs)
+                emit0(compound)
+                DECL tsl2 : int<64> = alloc_local(1, 1)
+                emit_uv(60, tsl2)
+                value(en_a[lhs])
+                push_const(2, 0, en_b[lhs], en_c[lhs])
+                emit_uv(59, tsl2)
+                emit_uv(35, 8)
+            } ELSE {
+                value(en_a[lhs])
+                push_const(2, 0, en_b[lhs], en_c[lhs])
+                value(rhs)
+                emit_uv(35, 8)
+            }
+        }
+        ELSE {
+            errc = 1
+        }
+    }
+    ELSE IF k == 2 {
+        DECL dstart : int<64> = st_c[si]
+        DECL ndim : int<64> = st_d[si]
+        DECL pm : int<64> = 0
+        IF ndim == 3 {
+            pm = pat_try_matmul(si, dstart)
+        }
+        IF pm == 0 && ndim == 4 {
+            pm = pat_try_conv(si, dstart)
+        }
+        IF pm == 0 {
+            DECL dd : int<64> = 0
+            WHILE dd < ndim {
+                set_store(pd_lab, dd, newlabel())
+                dd = dd + 1
+            }
+            DECL d : int<64> = 0
+            WHILE d < ndim {
+                ceok = 1
+                DECL va : int<64> = c_eval(set_load(dm_s, dstart + d))
+                DECL vb : int<64> = c_eval(set_load(dm_e, dstart + d))
+                IF ceok == 0 {
+                    errc = 1
+                }
+                push_int(vb - va)
+                emit0(53)
+                mark(set_load(pd_lab, d))
+                d = d + 1
+            }
+            DECL sav : int<64> = cur_nd
+            cur_nd = ndim
+            gen_block(si, 0)
+            cur_nd = sav
+            DECL d2 : int<64> = ndim - 1
+            WHILE d2 >= 0 {
+                emit_branch(37, set_load(pd_lab, d2))
+                d2 = d2 - 1
+            }
+        }
+    }
+    ELSE IF k == 3 {
+        DECL lcond : int<64> = newlabel()
+        DECL lend : int<64> = newlabel()
+        mark(lcond)
+        value(st_a[si])
+        emit_branch(33, lend)
+        gen_block(si, 0)
+        emit_branch(32, lcond)
+        mark(lend)
+    }
+    ELSE IF k == 4 {
+        DECL dce_cv : int<64> = 0
+        DECL dce_cf : int<64> = 0
+        IF elim_mode != 0 {
+            ceok = 1
+            dce_cv = c_eval(st_a[si])
+            IF ceok == 1 {
+                dce_cf = 1
+            }
+        }
+        IF dce_cf == 1 {
+            IF dce_cv != 0 {
+                gen_block(si, 0)
+            } ELSE {
+                IF set_load(st_k1n, si) > 0 {
+                    gen_block(si, 1)
+                }
+            }
+        } ELSE {
+            value(st_a[si])
+            DECL lelse : int<64> = newlabel()
+            DECL lend2 : int<64> = -1
+            emit_branch(33, lelse)
+            gen_block(si, 0)
+            IF set_load(st_k1n, si) > 0 {
+                lend2 = newlabel()
+                emit_branch(32, lend2)
+                mark(lelse)
+                gen_block(si, 1)
+                mark(lend2)
+            }
+            ELSE {
+                mark(lelse)
+            }
+        }
+    }
+    ELSE IF k == 5 {
+        DECL fid : int<64> = fn_register(st_a[si], st_b[si], st_d[si])
+        DECL lskip : int<64> = newlabel()
+        emit_branch(32, lskip)
+        set_store(fn_cs, fid, code_n)
+        scope = scope + 1
+        DECL saved_nlocs : int<64> = nlocs
+        DECL saved_cur : int<64> = cur_nl
+        nlocs = 0
+        cur_nl = 0
+        DECL d2 : int<64> = 0
+        WHILE d2 < st_d[si] {
+            alloc_local(set_load(pm_s, st_c[si] + d2), set_load(pm_l, st_c[si] + d2))
+            set_vtype(set_load(pm_s, st_c[si] + d2), set_load(pm_l, st_c[si] + d2), set_load(pm_t, st_c[si] + d2))
+            d2 = d2 + 1
+        }
+        collect_locals(si, 0)
+        gen_block(si, 0)
+        emit_imm(0)
+        emit0(36)
+        set_store(fn_nl, fid, cur_nl)
+        mark(lskip)
+        nlocs = saved_nlocs
+        cur_nl = saved_cur
+    }
+    ELSE IF k == 6 {
+        value(st_a[si])
+        IF set_load(st_b, si) == 1 {
+            emit_imm(1)
+            emit_uv(41, coro_ad)
+        }
+        emit0(36)
+    }
+    ELSE IF k == 7 {
+        value(st_a[si])
+        emit0(50)
+    }
+    ELSE IF k == 11 {
+        value(st_a[si])
+        emit0(66)
+        scope = scope + 1
+        DECL saved_nlocs : int<64> = nlocs
+        DECL saved_cur : int<64> = cur_nl
+        nlocs = 0
+        cur_nl = 0
+        collect_locals(si, 0)
+        gen_block(si, 0)
+        emit0(67)
+        nlocs = saved_nlocs
+        cur_nl = saved_cur
+    }
+    ELSE IF k == 9 {
+        value(st_a[si])
+        DECL nv : int<64> = st_a[si]
+        DECL nd : int<64> = 0
+        IF en_k[nv] == 5 && is_void_builtin(en_a[nv], en_b[nv]) == 1 {
+            nd = 1
+        }
+        IF nd == 0 {
+            emit0(6)
+        }
+    }
+    ELSE IF k == 10 {
+        DECL taddr : int<64> = find_addr(st_c[si], st_d[si])
+        IF taddr >= 0 {
+            set_store(al_s, nalias, st_a[si])
+            set_store(al_l, nalias, st_b[si])
+            set_store(al_v, nalias, taddr)
+            nalias = nalias + 1
+        } ELSE {
+            errc = 1
+        }
+    }
+}
+FUNC zig(v : int<64>) : int<64> {
+    IF v < 0 {
+        RETURN (v << 1) ^ (v >> 63)
+    }
+    RETURN v << 1
+}
+FUNC uvlen(v : int<64>) : int<64> {
+    DECL n : int<64> = 1
+    WHILE v >= 128 {
+        v = v >>> 7
+        n = n + 1
+    }
+    RETURN n
+}
+FUNC ser_consts(sb : buf<>, ln : int<64>) : int<64> {
+    ln = uv_app(sb, ln, ncp)
+    DECL i : int<64> = 0
+    WHILE i < ncp {
+        DECL tag : int<64> = set_load(ct, i)
+        bset(sb, ln, tag)
+        ln = ln + 1
+        IF tag == 0 {
+            ln = uv_app(sb, ln, zig(set_load(civ, i)))
+        }
+        ELSE IF tag == 1 {
+            ln = u64_app(sb, ln, set_load(civ, i))
+        }
+        ELSE IF tag == 2 {
+            DECL sl : int<64> = set_load(csl, i)
+            ln = uv_app(sb, ln, sl)
+            DECL j : int<64> = 0
+            WHILE j < sl {
+                bset(sb, ln, bget(spool, set_load(css, i) + j))
+                ln = ln + 1
+                j = j + 1
+            }
+        }
+        ELSE IF tag == 4 {
+            IF set_load(civ, i) == 1 {
+                bset(sb, ln, 1)
+            }
+            ELSE {
+                bset(sb, ln, 0)
+            }
+            ln = ln + 1
+        }
+        i = i + 1
+    }
+    RETURN ln
+}
+FUNC ser_syms(sb : buf<>, ln : int<64>) : int<64> {
+    ln = uv_app(sb, ln, nsym)
+    DECL i : int<64> = 0
+    WHILE i < nsym {
+        DECL nl_ : int<64> = set_load(sy_nl, i)
+        ln = uv_app(sb, ln, nl_)
+        DECL j : int<64> = 0
+        WHILE j < nl_ {
+            bset(sb, ln, bget(src, set_load(sy_ns, i) + j))
+            ln = ln + 1
+            j = j + 1
+        }
+        ln = uv_app(sb, ln, set_load(sy_ad, i))
+        DECL tl_ : int<64> = set_load(sy_tl, i)
+        ln = uv_app(sb, ln, tl_)
+        j = 0
+        WHILE j < tl_ {
+            bset(sb, ln, bget(src, set_load(sy_ts, i) + j))
+            ln = ln + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN ln
+}
+FUNC ser_funcs(sb : buf<>, ln : int<64>) : int<64> {
+    ln = uv_app(sb, ln, nfunc)
+    DECL i : int<64> = 0
+    WHILE i < nfunc {
+        DECL nl_ : int<64> = set_load(fn_l, i)
+        ln = uv_app(sb, ln, nl_)
+        DECL j : int<64> = 0
+        WHILE j < nl_ {
+            bset(sb, ln, bget(src, set_load(fn_s, i) + j))
+            ln = ln + 1
+            j = j + 1
+        }
+        ln = uv_app(sb, ln, set_load(fn_ac, i))
+        ln = uv_app(sb, ln, set_load(fn_nl, i))
+        ln = uv_app(sb, ln, set_load(fn_cs, i))
+        i = i + 1
+    }
+    RETURN ln
+}
+FUNC ser_code(sb : buf<>, ln : int<64>) : int<64> {
+    ln = uv_app(sb, ln, code_n)
+    DECL i : int<64> = 0
+    WHILE i < clen {
+        bset(sb, ln, bget(code, i))
+        ln = ln + 1
+        i = i + 1
+    }
+    DECL k : int<64> = 0
+    WHILE k < nfix {
+        DECL t : int<64> = set_load(lab_pos, set_load(fix_l, k))
+        DECL off : int<64> = set_load(fix_o, k) + uvlen(code_n)
+        bset(sb, off, t & 255)
+        bset(sb, off + 1, (t >>> 8) & 255)
+        bset(sb, off + 2, (t >>> 16) & 255)
+        bset(sb, off + 3, (t >>> 24) & 255)
+        k = k + 1
+    }
+    RETURN ln
+}
+FUNC crc32(b : buf<>, n : int<64>) : int<64> {
+    DECL crc : int<64> = 4294967295
+    DECL i : int<64> = 0
+    WHILE i < n {
+        crc = crc ^ bget(b, i)
+        DECL k : int<64> = 0
+        WHILE k < 8 {
+            IF (crc & 1) == 1 {
+                crc = (crc >>> 1) ^ 3988292384
+            }
+            ELSE {
+                crc = crc >>> 1
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    RETURN crc ^ 4294967295
+}
+FUNC bstr(sb : buf<>, ln : int<64>, s : int<64>, l : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < l {
+        bset(sb, ln, bget(s, i))
+        ln = ln + 1
+        i = i + 1
+    }
+    RETURN ln
+}
+DECL iname : str<utf8> = arg(0)
+DECL oname : str<utf8> = arg(1)
+src = load(iname)
+IF src == null {
+    src = strbuf("")
+}
+srcn = len(src)
+ty_buf = addty(2, 0, 1, 0, 0, 0)
+DECL newsrc : buf<> = strbuf("")
+DECL m_active : int<64> = 0
+DECL m_depth : int<64> = 0
+DECL me_s : int<64> = 0
+DECL me_l : int<64> = 0
+DECL mlx : int<64> = 0
+DECL mc_s : set<int<64>> = null
+DECL mc_l : set<int<64>> = null
+DECL mc_ps : set<int<64>> = null
+DECL mc_pl : set<int<64>> = null
+DECL mc_bs : set<int<64>> = null
+DECL mc_bl : set<int<64>> = null
+DECL nmac : int<64> = 0
+DECL msrc0 : buf<> = null
+FUNC mc_is_idc(c : int<64>) : int<64> {
+    IF c >= 48 && c <= 57 {
+        RETURN 1
+    }
+    IF c >= 65 && c <= 90 {
+        RETURN 1
+    }
+    IF c >= 97 && c <= 122 {
+        RETURN 1
+    }
+    IF c == 95 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC mc_name_eq(ids : int<64>, idl : int<64>, mxi : int<64>) : int<64> {
+    IF set_load(mc_l, mxi) != idl {
+        RETURN 0
+    }
+    DECL qq : int<64> = 0
+    WHILE qq < idl {
+        IF bget(src, ids + qq) != bget(msrc0, set_load(mc_s, mxi) + qq) {
+            RETURN 0
+        }
+        qq = qq + 1
+    }
+    RETURN 1
+}
+FUNC mc_param_eq(pns : int<64>, pnl : int<64>, bis : int<64>, bil : int<64>) : int<64> {
+    IF pnl != bil {
+        RETURN 0
+    }
+    DECL qq : int<64> = 0
+    WHILE qq < bil {
+        IF bget(msrc0, pns + qq) != bget(msrc0, bis + qq) {
+            RETURN 0
+        }
+        qq = qq + 1
+    }
+    RETURN 1
+}
+DECL src_i : int<64> = 0
+WHILE src_i < srcn {
+    DECL ls : int<64> = src_i
+    DECL le : int<64> = src_i
+    WHILE le < srcn && bget(src, le) != 10 {
+        le = le + 1
+    }
+    DECL is_imp : int<64> = 0
+    IF le - ls >= 7 && slice_eq_b(ls, 6, strbuf("IMPORT")) == 1 && bget(src, ls + 6) == 32 {
+        DECL ps : int<64> = ls + 7
+        DECL pe : int<64> = ps
+        WHILE pe < le && bget(src, pe) != 32 {
+            pe = pe + 1
+        }
+        DECL pathbuf : buf<> = slice(src, ps, pe - ps)
+        DECL lib : buf<> = load(pathbuf)
+        IF lib == null {
+            DECL path2 : buf<> = slice(src, ps, pe - ps)
+            DECL p2n : int<64> = len(path2)
+            DECL ek : int<64> = 0
+            WHILE ek < 5 {
+                path2[p2n + ek] = bget(strbuf(".tech"), ek)
+                ek = ek + 1
+            }
+            lib = load(path2)
+        }
+        IF lib == null {
+            errc = 1
+        } ELSE {
+            DECL zi : int<64> = 0
+            WHILE zi < len(lib) {
+                newsrc[len(newsrc)] = lib[zi]
+                zi = zi + 1
+            }
+            newsrc[len(newsrc)] = 10
+            is_imp = 1
+        }
+    }
+    DECL is_md : int<64> = 0
+    IF m_depth == 0 && is_imp == 0 {
+        DECL mdw : int<64> = ls
+        WHILE mdw < le && (bget(src, mdw) == 32 || bget(src, mdw) == 9) {
+            mdw = mdw + 1
+        }
+        IF le - mdw >= 6 && slice_eq_b(mdw, 5, strbuf("MACRO")) == 1 && bget(src, mdw + 5) == 32 {
+            DECL cn_ : int<64> = mdw + 6
+            WHILE cn_ < le && bget(src, cn_) == 32 {
+                cn_ = cn_ + 1
+            }
+            DECL cns : int<64> = cn_
+            DECL cne : int<64> = cn_
+            WHILE cne < le && mc_is_idc(bget(src, cne)) == 1 {
+                cne = cne + 1
+            }
+            IF cne > cns {
+                DECL bpos : int<64> = cne
+                WHILE bpos < le && (bget(src, bpos) == 32 || bget(src, bpos) == 9) {
+                    bpos = bpos + 1
+                }
+                DECL pstart : int<64> = -1
+                DECL plen_ : int<64> = 0
+                IF bpos < le && bget(src, bpos) == 40 {
+                    DECL p1 : int<64> = bpos + 1
+                    DECL p2 : int<64> = p1
+                    WHILE p2 < le && bget(src, p2) != 41 {
+                        p2 = p2 + 1
+                    }
+                    IF p2 < le {
+                        pstart = p1
+                        plen_ = p2 - p1
+                        bpos = p2 + 1
+                        WHILE bpos < le && (bget(src, bpos) == 32 || bget(src, bpos) == 9) {
+                            bpos = bpos + 1
+                        }
+                    }
+                }
+                IF bpos < le && bget(src, bpos) == 61 {
+                    DECL bstart : int<64> = bpos + 1
+                    WHILE bstart < le && (bget(src, bstart) == 32 || bget(src, bstart) == 9) {
+                        bstart = bstart + 1
+                    }
+                    DECL bend : int<64> = le
+                    WHILE bend > bstart && (bget(src, bend - 1) == 32 || bget(src, bend - 1) == 9) {
+                        bend = bend - 1
+                    }
+                    IF bend > bstart {
+                        set_store(mc_s, nmac, cns)
+                        set_store(mc_l, nmac, cne - cns)
+                        set_store(mc_ps, nmac, pstart)
+                        set_store(mc_pl, nmac, plen_)
+                        set_store(mc_bs, nmac, bstart)
+                        set_store(mc_bl, nmac, bend - bstart)
+                        nmac = nmac + 1
+                        is_md = 1
+                    }
+                }
+            }
+        }
+    }
+    DECL is_m : int<64> = 0
+    IF m_depth == 0 {
+        DECL ws : int<64> = ls
+        WHILE ws < le && (bget(src, ws) == 32 || bget(src, ws) == 9) {
+            ws = ws + 1
+        }
+        IF le - ws >= 6 && slice_eq_b(ws, 5, strbuf("MATCH")) == 1 && bget(src, ws + 5) == 32 {
+            DECL es : int<64> = ws + 6
+            DECL bpos : int<64> = es
+            DECL bfound : int<64> = 0
+            WHILE bpos < le && bfound == 0 {
+                IF bget(src, bpos) == 123 {
+                    bfound = 1
+                } ELSE {
+                    bpos = bpos + 1
+                }
+            }
+            IF bfound == 1 {
+                DECL ee : int<64> = bpos
+                WHILE ee > es && (bget(src, ee - 1) == 32 || bget(src, ee - 1) == 9) {
+                    ee = ee - 1
+                }
+                me_s = es
+                me_l = ee - es
+                m_depth = 1
+                is_m = 1
+            }
+        }
+    } ELSE {
+        DECL ws2 : int<64> = ls
+        WHILE ws2 < le && (bget(src, ws2) == 32 || bget(src, ws2) == 9) {
+            ws2 = ws2 + 1
+        }
+        DECL tl : int<64> = le
+        WHILE tl > ws2 && (bget(src, tl - 1) == 32 || bget(src, tl - 1) == 9 || bget(src, tl - 1) == 13) {
+            tl = tl - 1
+        }
+        IF tl - ws2 >= 6 && slice_eq_b(ws2, 4, strbuf("CASE")) == 1 && bget(src, ws2 + 4) == 32 {
+            DECL lpos : int<64> = ws2 + 5
+            DECL lfound : int<64> = 0
+            WHILE lpos < le && lfound == 0 {
+                IF bget(src, lpos) == 123 {
+                    lfound = 1
+                } ELSE {
+                    lpos = lpos + 1
+                }
+            }
+            DECL lee : int<64> = lpos
+            WHILE lee > ws2 + 5 && (bget(src, lee - 1) == 32 || bget(src, lee - 1) == 9) {
+                lee = lee - 1
+            }
+            DECL exb : buf<> = slice(src, me_s, me_l)
+            DECL lb : buf<> = slice(src, ws2 + 5, lee - (ws2 + 5))
+            IF m_depth == 1 {
+                mlx = bstr(newsrc, len(newsrc), strbuf("IF "), 3)
+                mlx = bstr(newsrc, len(newsrc), exb, me_l)
+                mlx = bstr(newsrc, len(newsrc), strbuf(" == "), 4)
+                mlx = bstr(newsrc, len(newsrc), lb, lee - (ws2 + 5))
+                newsrc[len(newsrc)] = 123
+            } ELSE {
+                mlx = bstr(newsrc, len(newsrc), strbuf("} ELSE IF "), 10)
+                mlx = bstr(newsrc, len(newsrc), exb, me_l)
+                mlx = bstr(newsrc, len(newsrc), strbuf(" == "), 4)
+                mlx = bstr(newsrc, len(newsrc), lb, lee - (ws2 + 5))
+                newsrc[len(newsrc)] = 123
+            }
+            newsrc[len(newsrc)] = 10
+            m_depth = 2
+            is_m = 1
+        } ELSE IF tl - ws2 >= 5 && slice_eq_b(ws2, 4, strbuf("ELSE")) == 1 && bget(src, ws2 + 4) == 32 {
+            mlx = bstr(newsrc, len(newsrc), strbuf("} ELSE {"), 8)
+            newsrc[len(newsrc)] = 10
+            m_depth = 2
+            is_m = 1
+        } ELSE IF tl - ws2 == 1 && bget(src, ws2) == 125 {
+            IF m_depth == 3 {
+                newsrc[len(newsrc)] = 125
+                newsrc[len(newsrc)] = 10
+                m_depth = 0
+            } ELSE {
+                m_depth = 3
+            }
+            is_m = 1
+        }
+    }
+    IF is_imp == 0 && is_m == 0 && is_md == 0 {
+        DECL cpi : int<64> = ls
+        WHILE cpi < le {
+            newsrc[len(newsrc)] = bget(src, cpi)
+            cpi = cpi + 1
+        }
+        newsrc[len(newsrc)] = 10
+    }
+    src_i = le + 1
+}
+msrc0 = src
+src = newsrc
+srcn = len(src)
+DECL newsrc2 : buf<> = strbuf("")
+DECL mi : int<64> = 0
+WHILE mi < srcn {
+    DECL mls2 : int<64> = mi
+    DECL mle2 : int<64> = mi
+    WHILE mle2 < srcn && bget(src, mle2) != 10 {
+        mle2 = mle2 + 1
+    }
+    DECL ci : int<64> = mls2
+    DECL inq : int<64> = 0
+    WHILE ci < mle2 {
+        DECL c : int<64> = bget(src, ci)
+        IF inq == 1 {
+            newsrc2[len(newsrc2)] = c
+            IF c == 34 {
+                inq = 0
+            }
+            ci = ci + 1
+        } ELSE IF c == 34 {
+            newsrc2[len(newsrc2)] = c
+            inq = 1
+            ci = ci + 1
+        } ELSE IF c == 35 {
+            WHILE ci < mle2 {
+                newsrc2[len(newsrc2)] = bget(src, ci)
+                ci = ci + 1
+            }
+        } ELSE IF mc_is_idc(c) == 1 {
+            DECL ids : int<64> = ci
+            DECL idl : int<64> = 0
+            WHILE ci < mle2 && mc_is_idc(bget(src, ci)) == 1 {
+                ci = ci + 1
+                idl = idl + 1
+            }
+            DECL mf : int<64> = -1
+            DECL mxi : int<64> = 0
+            WHILE mxi < nmac && mf < 0 {
+                IF mc_name_eq(ids, idl, mxi) == 1 {
+                    mf = mxi
+                }
+                mxi = mxi + 1
+            }
+            DECL wb : int<64> = 1
+            IF ids > mls2 && mc_is_idc(bget(src, ids - 1)) == 1 {
+                wb = 0
+            }
+            DECL mps : int<64> = -1
+            IF mf >= 0 {
+                mps = set_load(mc_ps, mf)
+            }
+            IF mf >= 0 && wb == 1 && mps >= 0 {
+                DECL cj : int<64> = ci
+                WHILE cj < mle2 && (bget(src, cj) == 32 || bget(src, cj) == 9) {
+                    cj = cj + 1
+                }
+                IF cj < mle2 && bget(src, cj) == 40 {
+                    DECL d : int<64> = 1
+                    DECL astart : int<64> = cj + 1
+                    DECL apos : int<64> = cj + 1
+                    DECL ae : int<64> = -1
+                    WHILE apos < mle2 && ae < 0 {
+                        DECL ac : int<64> = bget(src, apos)
+                        IF ac == 40 {
+                            d = d + 1
+                        } ELSE IF ac == 41 {
+                            d = d - 1
+                            IF d == 0 {
+                                ae = apos
+                            }
+                        }
+                        apos = apos + 1
+                    }
+                    IF ae >= 0 {
+                        DECL pc : int<64> = 0
+                        DECL q1 : int<64> = 0
+                        DECL pd : int<64> = 0
+                        WHILE q1 < set_load(mc_pl, mf) {
+                            DECL pc_ : int<64> = bget(msrc0, set_load(mc_ps, mf) + q1)
+                            IF pc_ == 40 {
+                                pd = pd + 1
+                            } ELSE IF pc_ == 41 {
+                                pd = pd - 1
+                            } ELSE IF pc_ == 44 && pd == 0 {
+                                pc = pc + 1
+                            }
+                            q1 = q1 + 1
+                        }
+                        IF set_load(mc_pl, mf) > 0 {
+                            pc = pc + 1
+                        }
+                        DECL ac_ : int<64> = 0
+                        IF astart < ae {
+                            ac_ = 1
+                            DECL ad : int<64> = 0
+                            DECL aq : int<64> = astart
+                            WHILE aq < ae {
+                                DECL acc : int<64> = bget(src, aq)
+                                IF acc == 40 {
+                                    ad = ad + 1
+                                } ELSE IF acc == 41 {
+                                    ad = ad - 1
+                                } ELSE IF acc == 44 && ad == 0 {
+                                    ac_ = ac_ + 1
+                                }
+                                aq = aq + 1
+                            }
+                        }
+                        IF ac_ == pc {
+                            DECL bj : int<64> = 0
+                            DECL btop : int<64> = set_load(mc_bl, mf)
+                            DECL bbase : int<64> = set_load(mc_bs, mf)
+                            WHILE bj < btop {
+                                DECL bc : int<64> = bget(msrc0, bbase + bj)
+                                IF mc_is_idc(bc) == 1 {
+                                    DECL bis : int<64> = bbase + bj
+                                    DECL bil : int<64> = 0
+                                    WHILE bj < btop && mc_is_idc(bget(msrc0, bbase + bj)) == 1 {
+                                        bj = bj + 1
+                                        bil = bil + 1
+                                    }
+                                    DECL pidx : int<64> = -1
+                                    DECL pw : int<64> = set_load(mc_ps, mf)
+                                    DECL curp : int<64> = 0
+                                    DECL plbase : int<64> = set_load(mc_ps, mf)
+                                    DECL plen2 : int<64> = set_load(mc_pl, mf)
+                                    WHILE pw < plbase + plen2 && pidx < 0 {
+                                        DECL pch : int<64> = bget(msrc0, pw)
+                                        IF pch == 44 || pch == 32 || pch == 9 {
+                                            pw = pw + 1
+                                        } ELSE {
+                                            DECL pns : int<64> = pw
+                                            DECL pnl : int<64> = 0
+                                            WHILE pw < plbase + plen2 && mc_is_idc(bget(msrc0, pw)) == 1 {
+                                                pw = pw + 1
+                                                pnl = pnl + 1
+                                            }
+                                            IF mc_param_eq(pns, pnl, bis, bil) == 1 {
+                                                pidx = curp
+                                            }
+                                            curp = curp + 1
+                                        }
+                                    }
+                                    IF pidx >= 0 {
+                                        DECL ar : int<64> = astart
+                                        DECL aind : int<64> = 0
+                                        DECL asp : int<64> = -1
+                                        DECL aep : int<64> = -1
+                                        DECL ascandone : int<64> = 0
+                                        WHILE ascandone == 0 {
+                                            WHILE ar < ae && (bget(src, ar) == 32 || bget(src, ar) == 9) {
+                                                ar = ar + 1
+                                            }
+                                            IF ar >= ae {
+                                                ascandone = 1
+                                            } ELSE {
+                                                DECL aas2 : int<64> = ar
+                                                DECL ad3 : int<64> = 0
+                                                DECL ardone : int<64> = 0
+                                                WHILE ardone == 0 {
+                                                    IF ar >= ae {
+                                                        IF aind == pidx {
+                                                            asp = aas2
+                                                            aep = ae
+                                                        }
+                                                        ardone = 1
+                                                        ascandone = 1
+                                                    } ELSE {
+                                                        DECL ac3 : int<64> = bget(src, ar)
+                                                        IF ac3 == 40 {
+                                                            ad3 = ad3 + 1
+                                                            ar = ar + 1
+                                                        } ELSE IF ac3 == 41 {
+                                                            ad3 = ad3 - 1
+                                                            ar = ar + 1
+                                                        } ELSE IF ac3 == 44 && ad3 == 0 {
+                                                            IF aind == pidx {
+                                                                asp = aas2
+                                                                aep = ar
+                                                            }
+                                                            ar = ar + 1
+                                                            aind = aind + 1
+                                                            ardone = 1
+                                                        } ELSE {
+                                                            ar = ar + 1
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        IF asp >= 0 {
+                                            WHILE aep > asp && (bget(src, aep - 1) == 32 || bget(src, aep - 1) == 9) {
+                                                aep = aep - 1
+                                            }
+                                            DECL acp : int<64> = asp
+                                            WHILE acp < aep {
+                                                newsrc2[len(newsrc2)] = bget(src, acp)
+                                                acp = acp + 1
+                                            }
+                                        }
+                                    } ELSE {
+                                        DECL k2 : int<64> = 0
+                                        WHILE k2 < bil {
+                                            newsrc2[len(newsrc2)] = bget(src, bis + k2)
+                                            k2 = k2 + 1
+                                        }
+                                    }
+                                } ELSE {
+                                    newsrc2[len(newsrc2)] = bc
+                                    bj = bj + 1
+                                }
+                            }
+                            ci = ae + 1
+                        } ELSE {
+                            DECL k3 : int<64> = 0
+                            WHILE k3 < idl {
+                                newsrc2[len(newsrc2)] = bget(src, ids + k3)
+                                k3 = k3 + 1
+                            }
+                        }
+                    } ELSE {
+                        DECL k4 : int<64> = 0
+                        WHILE k4 < idl {
+                            newsrc2[len(newsrc2)] = bget(src, ids + k4)
+                            k4 = k4 + 1
+                        }
+                    }
+                } ELSE {
+                    DECL k5 : int<64> = 0
+                    WHILE k5 < idl {
+                        newsrc2[len(newsrc2)] = bget(src, ids + k5)
+                        k5 = k5 + 1
+                    }
+                }
+            } ELSE IF mf >= 0 && wb == 1 {
+                DECL bj2 : int<64> = 0
+                WHILE bj2 < set_load(mc_bl, mf) {
+                    newsrc2[len(newsrc2)] = bget(msrc0, set_load(mc_bs, mf) + bj2)
+                    bj2 = bj2 + 1
+                }
+            } ELSE {
+                DECL k6 : int<64> = 0
+                WHILE k6 < idl {
+                    newsrc2[len(newsrc2)] = bget(src, ids + k6)
+                    k6 = k6 + 1
+                }
+            }
+        } ELSE {
+            newsrc2[len(newsrc2)] = c
+            ci = ci + 1
+        }
+    }
+    newsrc2[len(newsrc2)] = 10
+    mi = mle2 + 1
+}
+DECL coro_base : int<64> = len(newsrc2)
+DECL coro_i : int<64> = 0
+DECL coro_s : buf<> = strbuf("DECL __coro_susp : int<64> = 0")
+WHILE coro_i < len(coro_s) {
+    newsrc2[len(newsrc2)] = bget(coro_s, coro_i)
+    coro_i = coro_i + 1
+}
+newsrc2[len(newsrc2)] = 10
+coro_ns = coro_base + 5
+coro_ts = coro_ns + 14
+coro_ad = global_addr(coro_ns, 11, coro_ts, 7)
+src = newsrc2
+srcn = len(src)
+lex()
+DECL parse_done : int<64> = 0
+WHILE parse_done == 0 {
+    IF tk[p] == 0 {
+        parse_done = 1
+    }
+    ELSE {
+        DECL si : int<64> = parse_stmt_local()
+        set_store(tops, ntop, si)
+        ntop = ntop + 1
+        IF st_k[si] == 5 {
+            fn_register(st_a[si], st_b[si], st_d[si])
+        }
+    }
+}
+DECL ui : int<64> = 0
+WHILE ui < ntop {
+    dce_collect_stmt(set_load(tops, ui))
+    ui = ui + 1
+}
+DECL gi : int<64> = 0
+WHILE gi < ntop {
+    gen_stmt(set_load(tops, gi))
+    gi = gi + 1
+}
+emit0(52)
+FUNC lz_compress(src : buf<>, out : buf<>, n : int<64>) : int<64> {
+    DECL olen : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL best : int<64> = 0
+        DECL bestpos : int<64> = 0
+        DECL wstart : int<64> = 0
+        IF i > 255 {
+            wstart = i - 255
+        }
+        DECL p : int<64> = wstart
+        WHILE p < i {
+            DECL l : int<64> = 0
+            WHILE l < 18 && i + l < n && bget(src, p + l) == bget(src, i + l) {
+                l = l + 1
+            }
+            IF l > best {
+                best = l
+                bestpos = p
+            }
+            p = p + 1
+        }
+        IF best >= 3 {
+            bset(out, olen, 128 + (best - 3))
+            olen = olen + 1
+            bset(out, olen, i - bestpos)
+            olen = olen + 1
+            i = i + best
+        } ELSE {
+            DECL c : int<64> = bget(src, i)
+            IF c < 128 {
+                bset(out, olen, c)
+                olen = olen + 1
+            } ELSE {
+                bset(out, olen, 144)
+                olen = olen + 1
+                bset(out, olen, c)
+                olen = olen + 1
+            }
+            i = i + 1
+        }
+    }
+    RETURN olen
+}
+FUNC itoa10(v : int<64>) : buf<> {
+    DECL s : buf<> = strbuf("")
+    IF v == 0 {
+        s[0] = 48
+        RETURN s
+    }
+    DECL digs : buf<> = strbuf("")
+    DECL x : int<64> = v
+    WHILE x > 0 {
+        digs[len(digs)] = 48 + (x % 10)
+        x = x //// 10
+    }
+    DECL i : int<64> = 0
+    WHILE i < len(digs) {
+        s[len(s)] = digs[len(digs) - 1 - i]
+        i = i + 1
+    }
+    RETURN s
+}
+DECL sec_m : buf<> = null
+DECL sec_c : buf<> = null
+DECL sec_s : buf<> = null
+DECL sec_cd : buf<> = null
+DECL sec_p : buf<> = null
+DECL sec_f : buf<> = null
+DECL ml : int<64> = 0
+DECL cl : int<64> = 0
+DECL sl : int<64> = 0
+DECL cdl : int<64> = 0
+DECL pl : int<64> = 0
+DECL fl : int<64> = 0
+ml = bstr(sec_m, ml, strbuf("TECH1|stage0-s1|"), 16)
+DECL mi : int<64> = 0
+WHILE mi < nsym {
+    ml = bstr(sec_m, ml, slice(src, set_load(sy_ns, mi), set_load(sy_nl, mi)), set_load(sy_nl, mi))
+    ml = bstr(sec_m, ml, strbuf(";"), 1)
+    ml = bstr(sec_m, ml, slice(src, set_load(sy_ts, mi), set_load(sy_tl, mi)), set_load(sy_tl, mi))
+    ml = bstr(sec_m, ml, strbuf(";"), 1)
+    mi = mi + 1
+}
+ml = bstr(sec_m, ml, strbuf("|F="), 3)
+ml = bstr(sec_m, ml, itoa10(nfunc), len(itoa10(nfunc)))
+ml = bstr(sec_m, ml, strbuf("|C="), 3)
+ml = bstr(sec_m, ml, itoa10(ncp), len(itoa10(ncp)))
+ml = bstr(sec_m, ml, strbuf("|I="), 3)
+ml = bstr(sec_m, ml, itoa10(code_n), len(itoa10(code_n)))
+DECL mflag : int<64> = 0
+DECL mraw : int<64> = ml
+DECL mcomp : buf<> = null
+DECL mcl : int<64> = lz_compress(sec_m, mcomp, ml)
+IF mcl < ml {
+    sec_m = mcomp
+    ml = mcl
+    mflag = 1
+}
+cl = ser_consts(sec_c, cl)
+sl = ser_syms(sec_s, sl)
+cdl = ser_code(sec_cd, cdl)
+pl = uv_app(sec_p, pl, npat)
+DECL pi2 : int<64> = 0
+WHILE pi2 < npat {
+    IF set_load(pat_ent, pi2) == 0 {
+        pl = uv_app(sec_p, pl, 6)
+        pl = bstr(sec_p, pl, strbuf("matmul"), 6)
+        pl = uv_app(sec_p, pl, 5 * pat_N * pat_N * pat_N)
+    } ELSE {
+        pl = uv_app(sec_p, pl, 4)
+        pl = bstr(sec_p, pl, strbuf("conv"), 4)
+        pl = uv_app(sec_p, pl, 2 * pat_oh * pat_ow * pat_k * pat_k)
+    }
+    pi2 = pi2 + 1
+}
+fl = ser_funcs(sec_f, fl)
+DECL body : buf<> = null
+DECL blen : int<64> = 0
+blen = uv_app(body, blen, ml)
+blen = bstr(body, blen, sec_m, ml)
+blen = uv_app(body, blen, cl)
+blen = bstr(body, blen, sec_c, cl)
+blen = uv_app(body, blen, sl)
+blen = bstr(body, blen, sec_s, sl)
+blen = uv_app(body, blen, cdl)
+blen = bstr(body, blen, sec_cd, cdl)
+blen = uv_app(body, blen, pl)
+blen = bstr(body, blen, sec_p, pl)
+blen = uv_app(body, blen, fl)
+blen = bstr(body, blen, sec_f, fl)
+DECL crc : int<64> = crc32(body, blen)
+DECL outb : buf<> = null
+DECL olen : int<64> = 0
+bset(outb, olen, 84)
+olen = olen + 1
+bset(outb, olen, 69)
+olen = olen + 1
+bset(outb, olen, 67)
+olen = olen + 1
+bset(outb, olen, 72)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+bset(outb, olen, 1)
+olen = olen + 1
+bset(outb, olen, mflag)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+bset(outb, olen, crc & 255)
+olen = olen + 1
+bset(outb, olen, (crc >>> 8) & 255)
+olen = olen + 1
+bset(outb, olen, (crc >>> 16) & 255)
+olen = olen + 1
+bset(outb, olen, (crc >>> 24) & 255)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+bset(outb, olen, 0)
+olen = olen + 1
+olen = bstr(outb, olen, body, blen)
+IF errc != 0 {
+    save(oname, strbuf(""))
+} ELSE {
+    save(oname, outb)
+}
+YIELD "stage1: wrote"

@@ -1,0 +1,18 @@
+# loops.tech — S1: FLOW loops over constant ranges, buffer indexing,
+# compound assignment, constants in range bounds.
+
+DECL N : int<32> = 100
+DECL out : buf<800, int<64>> = null
+DECL sum : int<64> = 0
+
+FLOW fill ...[0..N] {
+    out[$i] = $i * 2 + 1
+    sum += $i
+}
+
+DECL first : int<64> = out[3]
+DECL last : int<64> = out[N - 1]
+
+YIELD first
+YIELD last
+YIELD sum

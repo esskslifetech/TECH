@@ -1,0 +1,153 @@
+# fs_test.tech — S4: journaling filesystem verification (stdlib/fs.tech).
+#
+#   PART 1  POSIX-like ops: create / write / read / rename / delete / list
+#   PART 2  persistence round-trip (unmount -> mount keeps data)
+#   PART 3  crash consistency:
+#             (a) write, crash before commit  -> rollback (old content)
+#             (b) write, crash after commit   -> redo (new content)
+#             (c) create, crash before commit -> file absent
+#   PART 4  capacity: 16 entries, 17th create fails
+#
+# Outputs are YIELDed in a fixed order for the verify driver.
+
+IMPORT stdlib/fs
+
+# fs_list packs names as NUL-terminated bytes into a plain buf<> (the
+# set<buf<>> element-typing path is not used by the library).
+
+FUNC rd(name : buf<>) : buf<> {
+    DECL out : buf<> = strbuf("")
+    DECL n : int<64> = fs_read(name, out)
+    DECL r : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < n {
+        r[i] = out[i]
+        i = i + 1
+    }
+    RETURN r
+}
+
+FUNC eq(a : buf<>, b : buf<>) : int<64> {
+    IF len(a) != len(b) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < len(a) {
+        IF a[i] != b[i] {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# =====================================================================
+# PART 1: POSIX-like operations
+# =====================================================================
+FUNC part1() : int<64> {
+    fs_init(strbuf("build/fs.img"))
+    DECL r1 : int<64> = fs_create(strbuf("a.txt"), strbuf("alpha"))
+    YIELD r1                            # 0 ok
+    YIELD fs_stat(strbuf("a.txt"))      # 5
+    YIELD len(rd(strbuf("a.txt")))      # 5
+    YIELD eq(rd(strbuf("a.txt")), strbuf("alpha"))   # 1
+
+    fs_create(strbuf("b.bin"), strbuf("12345678"))
+    YIELD fs_stat(strbuf("b.bin"))      # 8
+
+    # write: overwrite a.txt
+    fs_write(strbuf("a.txt"), strbuf("ALPHA-NEW"))
+    YIELD eq(rd(strbuf("a.txt")), strbuf("ALPHA-NEW"))   # 1
+    YIELD fs_stat(strbuf("a.txt"))      # 9
+
+    # rename
+    fs_rename(strbuf("a.txt"), strbuf("a2.txt"))
+    YIELD fs_exists(strbuf("a.txt"))    # 0
+    YIELD fs_exists(strbuf("a2.txt"))   # 1
+    YIELD eq(rd(strbuf("a2.txt")), strbuf("ALPHA-NEW"))  # 1
+
+    # list (packed NUL-terminated names)
+    DECL listing : buf<> = strbuf("")
+    fs_list(listing)
+    YIELD fs_list_count(listing)                  # 2 (a2.txt, b.bin)
+    YIELD eq(fs_list_get(listing, 0), strbuf("a2.txt"))
+    YIELD eq(fs_list_get(listing, 1), strbuf("b.bin"))
+
+    # delete
+    fs_delete(strbuf("b.bin"))
+    YIELD fs_exists(strbuf("b.bin"))    # 0
+    YIELD fs_stat(strbuf("b.bin"))      # -1
+    YIELD fs_count()                    # 1
+}
+
+# =====================================================================
+# PART 2: persistence round-trip
+# =====================================================================
+FUNC part2() : int<64> {
+    fs_unmount()
+    DECL okm : int<64> = fs_mount(strbuf("build/fs.img"))
+    YIELD okm                          # 1
+    YIELD fs_exists(strbuf("a2.txt"))  # 1
+    YIELD eq(rd(strbuf("a2.txt")), strbuf("ALPHA-NEW"))  # 1
+}
+
+# =====================================================================
+# PART 3: crash consistency
+# =====================================================================
+FUNC part3() : int<64> {
+    # base file
+    fs_write(strbuf("a2.txt"), strbuf("STATE-A"))
+    # (a) crash before commit -> rollback
+    fs_write_upto(strbuf("a2.txt"), strbuf("STATE-B"), 1)
+    fs_mount(strbuf("build/fs.img"))
+    YIELD eq(rd(strbuf("a2.txt")), strbuf("STATE-A"))   # 1 (rolled back)
+    # (b) crash after commit -> redo
+    fs_write_upto(strbuf("a2.txt"), strbuf("STATE-C"), 2)
+    fs_mount(strbuf("build/fs.img"))
+    YIELD eq(rd(strbuf("a2.txt")), strbuf("STATE-C"))   # 1 (redone)
+    # (c) create, crash before commit -> absent
+    fs_create_upto(strbuf("ghost.txt"), strbuf("BOO"), 1)
+    fs_mount(strbuf("build/fs.img"))
+    YIELD fs_exists(strbuf("ghost.txt"))                # 0
+    # full write after recovery still works
+    fs_write(strbuf("a2.txt"), strbuf("FINAL"))
+    YIELD eq(rd(strbuf("a2.txt")), strbuf("FINAL"))     # 1
+}
+
+# =====================================================================
+# PART 4: capacity
+# =====================================================================
+FUNC part4() : int<64> {
+    DECL i : int<64> = 0
+    DECL n0 : int<64> = fs_count()
+    WHILE i < 14 {
+        DECL nm : buf<> = strbuf("")
+        nm[0] = 102
+        nm[1] = 105
+        nm[2] = 108
+        nm[3] = 101
+        nm[4] = 95
+        nm[5] = 48 + (i //// 10)
+        nm[6] = 48 + (i % 10)
+        fs_create(nm, strbuf("x"))
+        i = i + 1
+    }
+    YIELD fs_count()                    # 15 (a2.txt + 14)
+    DECL full : buf<> = strbuf("")
+    full[0] = 102
+    full[1] = 117
+    full[2] = 108
+    full[3] = 108
+    full[4] = 95
+    full[5] = 111
+    full[6] = 118
+    full[7] = 101
+    full[8] = 114
+    YIELD fs_create(full, strbuf("y"))  # -1 (directory full)
+    YIELD fs_count()                    # 15 still
+}
+
+part1()
+part2()
+part3()
+part4()

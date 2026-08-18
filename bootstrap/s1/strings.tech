@@ -1,0 +1,18 @@
+# strings.tech — S1: string literals, strbuf, save/load round trip.
+
+DECL msg : str<utf8> = "hello s1"
+DECL bytes : buf<> = strbuf(msg)
+DECL n : int<64> = len(bytes)
+
+DECL copy : buf<> = null
+DECL i : int<64> = 0
+WHILE i < n {
+    copy[i] = bytes[i]
+    i += 1
+}
+
+DECL back : buf<> = copy
+YIELD len(back)
+YIELD back[0]
+YIELD back[1]
+YIELD back[6]

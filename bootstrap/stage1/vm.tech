@@ -1,0 +1,1667 @@
+# vm.tech — the TECH Virtual Machine, written in TECH.
+#
+# Interprets .tbc bytecode end-to-end: header, sections (constants,
+# symbols, code, patterns, functions), stack machine with frames, counted
+# loops, user-function calls, and the builtin library (host services are
+# forwarded so semantics are identical).
+#
+# S1 subset (no data<>, no patterns, no FILTER) so the self-hosted
+# compiler (bootstrap/stage1/compiler.tech) can compile it:
+#   s1 = stage0(compiler.tech)
+#   s2 = s1(compiler.tech)                 (TECH compiler, self-compiled)
+#   s2 compiles vm.tech -> vm.tbc          (TECH VM, compiled by TECH)
+#   vm.tbc interprets <program.tbc>
+#
+# Usage: <vm.tbc> <program.tbc> [program argv...]
+
+META @elim(none)
+
+DECL iname : str<utf8> = arg(0)
+
+DECL data : buf<> = null
+DECL dlen : int<64> = 0
+DECL p : int<64> = 16
+
+DECL co_op : set<int<64>> = null
+DECL co_a : set<int<64>> = null
+DECL co_b : set<int<64>> = null
+DECL ncode : int<64> = 0
+
+DECL cp_t : set<int<64>> = null
+DECL cp_i : set<int<64>> = null
+DECL cp_f : set<int<64>> = null
+DECL cp_s : set<int<64>> = null
+DECL ncp : int<64> = 0
+
+DECL sy_ad : set<int<64>> = null
+DECL sy_tp : set<int<64>> = null
+DECL kind_by_addr : set<int<64>> = null   # addr -> 1 object, 0 numeric
+DECL nsym : int<64> = 0
+
+DECL fn_ac : set<int<64>> = null
+DECL fn_nl : set<int<64>> = null
+DECL fn_cs : set<int<64>> = null
+DECL nfunc : int<64> = 0
+
+DECL stk : set<int<64>> = null
+DECL sp : int<64> = 0
+DECL num : set<int<64>> = null
+DECL objs : set<int<64>> = null
+DECL lf : set<int<64>> = null
+DECL fp : int<64> = 0
+DECL cr_ip : set<int<64>> = null
+DECL cr_fp : set<int<64>> = null
+DECL ncr : int<64> = 0
+DECL lp_c : set<int<64>> = null
+DECL lp_i : set<int<64>> = null
+DECL nlp : int<64> = 0
+DECL ip : int<64> = 0
+DECL out : set<int<64>> = null
+DECL nout : int<64> = 0
+DECL halt : int<64> = 0
+
+# S1: serial THREAD simulation state (the .tech VM runs thread bodies one
+# after another; the C machine runs them in real pthreads — same results)
+DECL tid : int<64> = 0
+DECL th_mode : int<64> = 0
+DECL th_cnt : int<64> = 0
+DECL th_cur : int<64> = 0
+DECL th_start : int<64> = 0
+DECL th_end : int<64> = 0
+DECL th_resume : int<64> = 0
+DECL th_base : int<64> = 0
+DECL lock_tab : set<int<64>> = null
+
+# S2: raw I/O state (serial mirror of the C machine's semantics)
+DECL fn_names : set<buf<>> = null
+DECL mmap_slots : set<buf<>> = null
+DECL mmap_paths : set<buf<>> = null
+DECL mmap_modes : set<int<64>> = null
+DECL ioports : set<int<64>> = null
+DECL dma_src : int<64> = 0
+DECL dma_dst : int<64> = 0
+DECL dma_len : int<64> = 0
+DECL dma_done : int<64> = 0
+DECL dma_err : int<64> = 0
+DECL intr_fids : set<int<64>> = null
+
+# S5: fake RAM (64 KiB) + fake ports (256 bytes), serial mirror of the
+# interpreter's model (deterministic; the JIT uses real memory on bare metal)
+DECL fake_ram : set<int<64>> = null
+DECL fake_ports : set<int<64>> = null
+
+# interpreted sets: positive ids (membership in set_ids); elements in
+# sdata/slen
+DECL sdata : set<int<64>> = null
+DECL slen : set<int<64>> = null
+DECL set_ids : set<int<64>> = null
+DECL nsets : int<64> = 0
+
+FUNC r8() : int<64> {
+    DECL v : int<64> = buf_load(data, p, 1)
+    p = p + 1
+    RETURN v
+}
+
+FUNC rvar() : int<64> {
+    DECL v : int<64> = 0
+    DECL sh : int<64> = 0
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        DECL b : int<64> = r8()
+        v = v | ((b & 127) << sh)
+        IF (b & 128) == 0 {
+            cont = 0
+        }
+        ELSE {
+            sh = sh + 7
+        }
+    }
+    RETURN v
+}
+
+FUNC ru32() : int<64> {
+    DECL v : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 4 {
+        v = v | (r8() << (8 * i))
+        i = i + 1
+    }
+    RETURN v
+}
+
+# unsigned 64-bit right shift on a signed int64 pattern:
+#   (uint64)v >> sh  ==  (v >> sh arithmetic) + 2^(64-sh)   for v < 0, sh in 1..63
+FUNC ushr(v : int<64>, sh : int<64>) : int<64> {
+    IF v < 0 && sh > 0 {
+        RETURN (v >> sh) + (1 << (64 - sh))
+    }
+    IF v < 0 {
+        RETURN v
+    }
+    RETURN v >> sh
+}
+
+FUNC zigz(v : int<64>) : int<64> {
+    IF (v & 1) == 1 {
+        RETURN -(ushr(v, 1) + 1)
+    }
+    RETURN ushr(v, 1)
+}
+
+FUNC beq(b : buf<>, off : int<64>, lit : buf<>) : int<64> {
+    DECL l : int<64> = len(lit)
+    IF off + l > len(b) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < l {
+        IF buf_load(b, off + i, 1) != buf_load(lit, i, 1) {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+FUNC is_set(v : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < nsets {
+        IF set_load(set_ids, i + 1) == v {
+            RETURN 1
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+
+FUNC vlen(v : int<64>) : int<64> {
+    IF v == null {
+        RETURN 0
+    }
+    IF is_set(v) == 1 {
+        RETURN set_load(slen, v)
+    }
+    RETURN len(v)
+}
+
+# host services used by the VM itself (forwarded to the host machine)
+FUNC host_save(p : int<64>, b : int<64>) {
+    save(p, b)
+}
+
+# ======================================================================
+# loader
+# ======================================================================
+FUNC load_tbc() {
+    data = load(iname)
+    IF data == null {
+        data = strbuf("")
+    }
+    dlen = len(data)
+    DECL meta : buf<> = null
+    DECL cons : buf<> = null
+    DECL syms : buf<> = null
+    DECL code : buf<> = null
+    DECL pats : buf<> = null
+    DECL funcs : buf<> = null
+    DECL ml : int<64> = rvar()
+    meta = slice(data, p, ml)
+    p = p + ml
+    DECL cl : int<64> = rvar()
+    cons = slice(data, p, cl)
+    p = p + cl
+    DECL sl : int<64> = rvar()
+    syms = slice(data, p, sl)
+    p = p + sl
+    DECL cdl : int<64> = rvar()
+    code = slice(data, p, cdl)
+    p = p + cdl
+    DECL pl : int<64> = rvar()
+    pats = slice(data, p, pl)
+    p = p + pl
+    DECL fl : int<64> = rvar()
+    funcs = slice(data, p, fl)
+    p = p + fl
+
+    # constants
+    DECL q : int<64> = 0
+    DECL cnt : int<64> = 0
+    DECL sh : int<64> = 0
+    DECL c1 : int<64> = 1
+    WHILE c1 == 1 {
+        DECL b : int<64> = buf_load(cons, q, 1)
+        q = q + 1
+        cnt = cnt | ((b & 127) << sh)
+        IF (b & 128) == 0 {
+            c1 = 0
+        }
+        ELSE {
+            sh = sh + 7
+        }
+    }
+    DECL i : int<64> = 0
+    WHILE i < cnt {
+        DECL tag : int<64> = buf_load(cons, q, 1)
+        q = q + 1
+        set_store(cp_t, ncp, tag)
+        IF tag == 0 {
+            DECL z : int<64> = 0
+            DECL sh2 : int<64> = 0
+            DECL c2 : int<64> = 1
+            WHILE c2 == 1 {
+                DECL b : int<64> = buf_load(cons, q, 1)
+                q = q + 1
+                z = z | ((b & 127) << sh2)
+                IF (b & 128) == 0 {
+                    c2 = 0
+                }
+                ELSE {
+                    sh2 = sh2 + 7
+                }
+            }
+            set_store(cp_i, ncp, zigz(z))
+            set_store(cp_f, ncp, 0)
+            set_store(cp_s, ncp, null)
+        }
+        ELSE IF tag == 1 {
+            DECL b8 : buf<> = strbuf("")
+            DECL k : int<64> = 0
+            WHILE k < 8 {
+                b8[k] = 0
+                k = k + 1
+            }
+            k = 0
+            WHILE k < 8 {
+                b8[k] = buf_load(cons, q + k, 1)
+                k = k + 1
+            }
+            q = q + 8
+            set_store(cp_i, ncp, 0)
+            set_store(cp_f, ncp, buf_load_f(b8, 0, 8))
+            set_store(cp_s, ncp, null)
+        }
+        ELSE IF tag == 2 {
+            DECL slen2 : int<64> = 0
+            DECL sh3 : int<64> = 0
+            DECL c3 : int<64> = 1
+            WHILE c3 == 1 {
+                DECL b : int<64> = buf_load(cons, q, 1)
+                q = q + 1
+                slen2 = slen2 | ((b & 127) << sh3)
+                IF (b & 128) == 0 {
+                    c3 = 0
+                }
+                ELSE {
+                    sh3 = sh3 + 7
+                }
+            }
+            set_store(cp_i, ncp, 0)
+            set_store(cp_f, ncp, 0)
+            set_store(cp_s, ncp, slice(cons, q, slen2))
+            q = q + slen2
+        }
+        ELSE IF tag == 3 {
+            set_store(cp_i, ncp, 0)
+            set_store(cp_f, ncp, 0)
+            set_store(cp_s, ncp, null)
+        }
+        ELSE {
+            DECL bv : int<64> = buf_load(cons, q, 1)
+            q = q + 1
+            set_store(cp_i, ncp, bv)
+            set_store(cp_f, ncp, 0)
+            set_store(cp_s, ncp, null)
+        }
+        ncp = ncp + 1
+        i = i + 1
+    }
+
+    # symbols
+    DECL s2 : int<64> = 0
+    DECL cnt2 : int<64> = 0
+    DECL sh4 : int<64> = 0
+    DECL c4 : int<64> = 1
+    WHILE c4 == 1 {
+        DECL b : int<64> = buf_load(syms, s2, 1)
+        s2 = s2 + 1
+        cnt2 = cnt2 | ((b & 127) << sh4)
+        IF (b & 128) == 0 {
+            c4 = 0
+        }
+        ELSE {
+            sh4 = sh4 + 7
+        }
+    }
+    i = 0
+    WHILE i < cnt2 {
+        DECL nlen : int<64> = 0
+        DECL sh5 : int<64> = 0
+        DECL c5 : int<64> = 1
+        WHILE c5 == 1 {
+            DECL b : int<64> = buf_load(syms, s2, 1)
+            s2 = s2 + 1
+            nlen = nlen | ((b & 127) << sh5)
+            IF (b & 128) == 0 {
+                c5 = 0
+            }
+            ELSE {
+                sh5 = sh5 + 7
+            }
+        }
+        s2 = s2 + nlen
+        DECL addr : int<64> = 0
+        DECL sh6 : int<64> = 0
+        DECL c6 : int<64> = 1
+        WHILE c6 == 1 {
+            DECL b : int<64> = buf_load(syms, s2, 1)
+            s2 = s2 + 1
+            addr = addr | ((b & 127) << sh6)
+            IF (b & 128) == 0 {
+                c6 = 0
+            }
+            ELSE {
+                sh6 = sh6 + 7
+            }
+        }
+        DECL tlen : int<64> = 0
+        DECL sh7 : int<64> = 0
+        DECL c7 : int<64> = 1
+        WHILE c7 == 1 {
+            DECL b : int<64> = buf_load(syms, s2, 1)
+            s2 = s2 + 1
+            tlen = tlen | ((b & 127) << sh7)
+            IF (b & 128) == 0 {
+                c7 = 0
+            }
+            ELSE {
+                sh7 = sh7 + 7
+            }
+        }
+        DECL tp : buf<> = slice(syms, s2, tlen)
+        s2 = s2 + tlen
+        set_store(sy_ad, nsym, addr)
+        set_store(sy_tp, nsym, tp)
+        IF beq(tp, 0, strbuf("int")) == 1 || beq(tp, 0, strbuf("float")) == 1 {
+            set_store(kind_by_addr, addr, 0)
+            IF beq(tp, 0, strbuf("float")) == 1 {
+                set_store(num, addr, 0.0)
+            }
+            ELSE {
+                set_store(num, addr, 0)
+            }
+        }
+        ELSE {
+            set_store(kind_by_addr, addr, 1)
+            IF beq(tp, 0, strbuf("set")) == 1 {
+                nsets = nsets + 1
+                set_store(set_ids, nsets, 1)
+                set_store(objs, addr, nsets)
+            }
+            ELSE IF beq(tp, 0, strbuf("str")) == 1 {
+                set_store(objs, addr, "")
+            }
+            ELSE IF beq(tp, 0, strbuf("data")) == 1 {
+                # A2: structured record — build it from the type string
+                set_store(objs, addr, data_new(tp))
+            }
+            ELSE {
+                DECL sz : int<64> = 0
+                DECL j : int<64> = 4
+                DECL got : int<64> = 0
+                WHILE j < tlen && got == 0 {
+                    DECL cc : int<64> = buf_load(tp, j, 1)
+                    IF cc >= 48 && cc <= 57 {
+                        sz = sz * 10 + (cc - 48)
+                    }
+                    ELSE {
+                        got = 1
+                    }
+                    j = j + 1
+                }
+                DECL nb : buf<> = strbuf("")
+                DECL k2 : int<64> = 0
+                WHILE k2 < sz {
+                    nb[k2] = 0
+                    k2 = k2 + 1
+                }
+                set_store(objs, addr, nb)
+            }
+        }
+        nsym = nsym + 1
+        i = i + 1
+    }
+
+    # functions
+    DECL s3 : int<64> = 0
+    DECL cnt3 : int<64> = 0
+    DECL sh8 : int<64> = 0
+    DECL c8 : int<64> = 1
+    WHILE c8 == 1 {
+        DECL b : int<64> = buf_load(funcs, s3, 1)
+        s3 = s3 + 1
+        cnt3 = cnt3 | ((b & 127) << sh8)
+        IF (b & 128) == 0 {
+            c8 = 0
+        }
+        ELSE {
+            sh8 = sh8 + 7
+        }
+    }
+    i = 0
+    WHILE i < cnt3 {
+        DECL nlen : int<64> = 0
+        DECL sh9 : int<64> = 0
+        DECL c9 : int<64> = 1
+        WHILE c9 == 1 {
+            DECL b : int<64> = buf_load(funcs, s3, 1)
+            s3 = s3 + 1
+            nlen = nlen | ((b & 127) << sh9)
+            IF (b & 128) == 0 {
+                c9 = 0
+            }
+            ELSE {
+                sh9 = sh9 + 7
+            }
+        }
+        set_store(fn_names, i, slice(funcs, s3, nlen))
+        s3 = s3 + nlen
+        DECL ac : int<64> = 0
+        DECL shA : int<64> = 0
+        DECL ca : int<64> = 1
+        WHILE ca == 1 {
+            DECL b : int<64> = buf_load(funcs, s3, 1)
+            s3 = s3 + 1
+            ac = ac | ((b & 127) << shA)
+            IF (b & 128) == 0 {
+                ca = 0
+            }
+            ELSE {
+                shA = shA + 7
+            }
+        }
+        DECL nloc : int<64> = 0
+        DECL shB : int<64> = 0
+        DECL cb : int<64> = 1
+        WHILE cb == 1 {
+            DECL b : int<64> = buf_load(funcs, s3, 1)
+            s3 = s3 + 1
+            nloc = nloc | ((b & 127) << shB)
+            IF (b & 128) == 0 {
+                cb = 0
+            }
+            ELSE {
+                shB = shB + 7
+            }
+        }
+        DECL cs : int<64> = 0
+        DECL shC : int<64> = 0
+        DECL cc2 : int<64> = 1
+        WHILE cc2 == 1 {
+            DECL b : int<64> = buf_load(funcs, s3, 1)
+            s3 = s3 + 1
+            cs = cs | ((b & 127) << shC)
+            IF (b & 128) == 0 {
+                cc2 = 0
+            }
+            ELSE {
+                shC = shC + 7
+            }
+        }
+        set_store(fn_ac, nfunc, ac)
+        set_store(fn_nl, nfunc, nloc)
+        set_store(fn_cs, nfunc, cs)
+        nfunc = nfunc + 1
+        i = i + 1
+    }
+
+    # code
+    DECL s4 : int<64> = 0
+    DECL cnt4 : int<64> = 0
+    DECL shD : int<64> = 0
+    DECL cd : int<64> = 1
+    WHILE cd == 1 {
+        DECL b : int<64> = buf_load(code, s4, 1)
+        s4 = s4 + 1
+        cnt4 = cnt4 | ((b & 127) << shD)
+        IF (b & 128) == 0 {
+            cd = 0
+        }
+        ELSE {
+            shD = shD + 7
+        }
+    }
+    i = 0
+    WHILE i < cnt4 {
+        DECL op : int<64> = buf_load(code, s4, 1)
+        s4 = s4 + 1
+        DECL a1 : int<64> = 0
+        DECL a2 : int<64> = 0
+        IF op >= 240 {
+            a1 = op & 15
+            op = 240
+        }
+        ELSE IF op == 32 || op == 33 || op == 34 || op == 37 || op == 38 || op == 39 {
+            DECL k3 : int<64> = 0
+            WHILE k3 < 4 {
+                a1 = a1 | (buf_load(code, s4 + k3, 1) << (8 * k3))
+                k3 = k3 + 1
+            }
+            s4 = s4 + 4
+        }
+        ELSE IF op == 0 || op == 35 || op == 40 || op == 41 || op == 42 || op == 43 ||
+                op == 44 || op == 45 || op == 46 || op == 49 || op == 54 || op == 59 || op == 60 {
+            DECL shE : int<64> = 0
+            DECL ce : int<64> = 1
+            WHILE ce == 1 {
+                DECL b : int<64> = buf_load(code, s4, 1)
+                s4 = s4 + 1
+                a1 = a1 | ((b & 127) << shE)
+                IF (b & 128) == 0 {
+                    ce = 0
+                }
+                ELSE {
+                    shE = shE + 7
+                }
+            }
+        }
+        ELSE IF op == 47 || op == 48 {
+            DECL shF : int<64> = 0
+            DECL cf : int<64> = 1
+            WHILE cf == 1 {
+                DECL b : int<64> = buf_load(code, s4, 1)
+                s4 = s4 + 1
+                a1 = a1 | ((b & 127) << shF)
+                IF (b & 128) == 0 {
+                    cf = 0
+                }
+                ELSE {
+                    shF = shF + 7
+                }
+            }
+            DECL shG : int<64> = 0
+            DECL cg : int<64> = 1
+            WHILE cg == 1 {
+                DECL b : int<64> = buf_load(code, s4, 1)
+                s4 = s4 + 1
+                a2 = a2 | ((b & 127) << shG)
+                IF (b & 128) == 0 {
+                    cg = 0
+                }
+                ELSE {
+                    shG = shG + 7
+                }
+            }
+        }
+        set_store(co_op, ncode, op)
+        set_store(co_a, ncode, a1)
+        set_store(co_b, ncode, a2)
+        ncode = ncode + 1
+        i = i + 1
+    }
+}
+
+# ======================================================================
+# stack
+# ======================================================================
+FUNC push(v : int<64>) {
+    set_store(stk, sp, v)
+    sp = sp + 1
+}
+
+FUNC pop() : int<64> {
+    sp = sp - 1
+    RETURN set_load(stk, sp)
+}
+
+# ======================================================================
+# builtins
+# ======================================================================
+# S2: byte-exact buffer comparison (used for function-name lookup)
+FUNC buf_eq(a : buf<>, b : buf<>) : int<64> {
+    IF len(a) != len(b) {
+        RETURN 0
+    }
+    DECL k : int<64> = 0
+    WHILE k < len(a) {
+        IF buf_load(a, k, 1) != buf_load(b, k, 1) {
+            RETURN 0
+        }
+        k = k + 1
+    }
+    RETURN 1
+}
+
+# S2: invoke a user function with one argument (interrupt handler /
+# dynamic call). Sets ip to the function; when it RETs, its result is
+# left on the operand stack (exactly like call_fn).
+FUNC call_user_vm(fid : int<64>, arg : int<64>) {
+    set_store(lf, (fp + 1) * 512, arg)
+    set_store(cr_ip, ncr, ip)
+    set_store(cr_fp, ncr, fp)
+    ncr = ncr + 1
+    fp = fp + 1
+    ip = set_load(fn_cs, fid)
+}
+
+FUNC do_builtin(bid : int<64>) {
+    IF bid == 0 {
+        DECL v : int<64> = pop()
+        set_store(out, nout, v)
+        nout = nout + 1
+    }
+    ELSE IF bid == 1 {
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h == null {
+            push(0)
+        }
+        ELSE IF is_set(h) == 1 {
+            DECL key : int<64> = h * 16777216 + idx
+            push(set_load(sdata, key))
+        }
+        ELSE IF idx < len(h) {
+            push(set_load(h, idx))
+        }
+        ELSE {
+            push(0)
+        }
+    }
+    ELSE IF bid == 2 {
+        DECL val : int<64> = pop()
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h == null {
+            push(0)
+        }
+        ELSE IF is_set(h) == 1 {
+            set_store(sdata, h * 16777216 + idx, val)
+            IF idx + 1 > set_load(slen, h) {
+                set_store(slen, h, idx + 1)
+            }
+        }
+        ELSE {
+            WHILE len(h) <= idx {
+                set_store(h, len(h), 0)
+            }
+            set_store(h, idx, val)
+        }
+    }
+    ELSE IF bid == 3 {
+        DECL stride : int<64> = pop()
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h == null {
+            push(0)
+        }
+        ELSE {
+            push(buf_load(h, idx, stride))
+        }
+    }
+    ELSE IF bid == 4 {
+        DECL val : int<64> = pop()
+        DECL stride : int<64> = pop()
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h != null {
+            buf_store(h, idx, stride, val)
+        }
+    }
+    ELSE IF bid == 5 {
+        DECL stride : int<64> = pop()
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h == null {
+            push(0.0)
+        }
+        ELSE {
+            push(buf_load_f(h, idx, stride))
+        }
+    }
+    ELSE IF bid == 6 {
+        DECL val : int<64> = pop()
+        DECL stride : int<64> = pop()
+        DECL idx : int<64> = pop()
+        DECL h : int<64> = pop()
+        IF h != null {
+            buf_store_f(h, idx, stride, val)
+        }
+    }
+    ELSE IF bid == 7 {
+        DECL nm : int<64> = pop()
+        DECL h : int<64> = pop()
+        push(field_load(h, nm))
+    }
+    ELSE IF bid == 8 {
+        DECL val : int<64> = pop()
+        DECL nm : int<64> = pop()
+        DECL h : int<64> = pop()
+        field_store(h, nm, val)
+    }
+    ELSE IF bid == 9 {
+        DECL nm : int<64> = pop()
+        DECL h : int<64> = pop()
+        push(field_buf(h, nm))
+    }
+    ELSE IF bid == 10 {
+        DECL v : int<64> = pop()
+        push(vlen(v))
+    }
+    ELSE IF bid == 11 {
+        DECL v : int<64> = pop()
+        push(abs(v))
+    }
+    ELSE IF bid == 12 {
+        DECL b : int<64> = pop()
+        DECL a : int<64> = pop()
+        IF a < b {
+            push(a)
+        }
+        ELSE {
+            push(b)
+        }
+    }
+    ELSE IF bid == 13 {
+        DECL b : int<64> = pop()
+        DECL a : int<64> = pop()
+        IF a > b {
+            push(a)
+        }
+        ELSE {
+            push(b)
+        }
+    }
+    ELSE IF bid == 14 {
+        DECL hi : int<64> = pop()
+        DECL lo : int<64> = pop()
+        DECL v : int<64> = pop()
+        IF v < lo {
+            push(lo)
+        }
+        ELSE IF v > hi {
+            push(hi)
+        }
+        ELSE {
+            push(v)
+        }
+    }
+    ELSE IF bid == 15 {
+        DECL v : int<64> = pop()
+        push(sqrt(v))
+    }
+    ELSE IF bid == 16 {
+        DECL b : int<64> = pop()
+        DECL a : int<64> = pop()
+        push(a ** b)
+    }
+    ELSE IF bid == 21 {
+        DECL b : int<64> = pop()
+        DECL p : int<64> = pop()
+        host_save(p, b)
+    }
+    ELSE IF bid == 22 {
+        DECL pth : int<64> = pop()
+        DECL b : buf<> = load(pth)
+        IF b == null {
+            push(null)
+        }
+        ELSE {
+            push(b)
+        }
+    }
+    ELSE IF bid == 25 {
+        DECL b : int<64> = pop()
+        push(fnv1a(b))
+    }
+    ELSE IF bid == 26 {
+        DECL v : int<64> = pop()
+        push(f64bits(v))
+    }
+    ELSE IF bid == 27 {
+        DECL v : int<64> = pop()
+        push(strbuf(v))
+    }
+    ELSE IF bid == 28 {
+        DECL i : int<64> = pop()
+        push(arg(i + 1))
+    }
+    ELSE IF bid == 29 {
+        DECL ln : int<64> = pop()
+        DECL st : int<64> = pop()
+        DECL h : int<64> = pop()
+        push(slice(h, st, ln))
+    }
+    ELSE IF bid == 30 {
+        DECL b : int<64> = pop()
+        push(mkstr(b))
+    }
+    ELSE IF bid == 31 {
+        DECL b : int<64> = pop()
+        push(sha256(b))
+    }
+    ELSE IF bid == 32 {
+        push(sys_ms())
+    }
+    ELSE IF bid == 33 {
+        DECL t : int<64> = pop()
+        push(data_new(t))
+    }
+    ELSE IF bid == 34 {
+        push(cos(pop()))
+    }
+    ELSE IF bid == 35 {
+        push(sin(pop()))
+    }
+    ELSE IF bid == 36 {
+        push(sys_rand())
+    }
+    ELSE IF bid == 37 {
+        DECL p : int<64> = pop()
+        DECL h : int<64> = pop()
+        push(net_connect(h, p))
+    }
+    ELSE IF bid == 38 {
+        DECL b : int<64> = pop()
+        DECL fd : int<64> = pop()
+        push(net_send(fd, b))
+    }
+    ELSE IF bid == 39 {
+        DECL mx : int<64> = pop()
+        DECL fd : int<64> = pop()
+        push(net_recv(fd, mx))
+    }
+    ELSE IF bid == 40 {
+        DECL fd : int<64> = pop()
+        net_close(fd)
+        push(0)
+    }
+    ELSE IF bid == 42 {
+        push(exp(pop()))
+    }
+    ELSE IF bid == 43 {
+        # host log builtin guards x <= 0 (returns a very negative float)
+        push(log(pop()))
+    }
+    ELSE IF bid == 41 {
+        # call_fn(id, arg): dynamic user-function call (1 arg)
+        DECL a1 : int<64> = pop()
+        DECL fid : int<64> = pop()
+        IF fid < 0 || fid >= nfunc {
+            push(0)
+        } ELSE {
+            set_store(lf, (fp + 1) * 512, a1)
+            set_store(cr_ip, ncr, ip)
+            set_store(cr_fp, ncr, fp)
+            ncr = ncr + 1
+            fp = fp + 1
+            ip = set_load(fn_cs, fid)
+        }
+    }
+    ELSE IF bid == 44 {
+        # mmap(path, mode) -> slot (mode 0 read; 1 write; 2 read-write;
+        # a missing file in write modes maps to an empty buffer)
+        DECL mode : int<64> = pop()
+        DECL mp : int<64> = pop()
+        DECL d : int<64> = load(mp)
+        IF d == null {
+            IF mode > 0 {
+                d = strbuf("")
+            }
+        }
+        IF d == null {
+            push(-1)
+        } ELSE {
+            DECL slot : int<64> = 0
+            DECL found : int<64> = 0
+            WHILE slot < 16 && found == 0 {
+                # an empty slot reads as 0 (int); occupied slots hold a
+                # buffer handle (nonzero)
+                IF set_load(mmap_slots, slot) == 0 {
+                    found = 1
+                } ELSE {
+                    slot = slot + 1
+                }
+            }
+            IF found == 1 {
+                set_store(mmap_slots, slot, d)
+                set_store(mmap_paths, slot, mp)
+                set_store(mmap_modes, slot, mode)
+                push(slot)
+            } ELSE {
+                push(-1)
+            }
+        }
+    }
+    ELSE IF bid == 45 {
+        DECL slot : int<64> = pop()
+        IF slot >= 0 && slot < 16 {
+            push(set_load(mmap_slots, slot))
+        } ELSE {
+            push(null)
+        }
+    }
+    ELSE IF bid == 46 {
+        DECL slot : int<64> = pop()
+        IF slot >= 0 && slot < 16 && set_load(mmap_modes, slot) != 0 {
+            save(set_load(mmap_paths, slot), set_load(mmap_slots, slot))
+            push(0)
+        } ELSE {
+            push(-1)
+        }
+    }
+    ELSE IF bid == 47 {
+        DECL n : int<64> = pop()
+        DECL dst : int<64> = pop()
+        DECL src : int<64> = pop()
+        IF src >= 0 && src < 16 && dst >= 0 && dst < 16 && n >= 0 {
+            DECL sb : int<64> = set_load(mmap_slots, src)
+            DECL db : int<64> = set_load(mmap_slots, dst)
+            IF sb == 0 || db == 0 {
+                push(0)
+            } ELSE {
+                DECL cnt : int<64> = n
+                IF cnt > len(sb) {
+                    cnt = len(sb)
+                }
+                DECL k : int<64> = 0
+                WHILE k < cnt {
+                    # db/sb are byte buffers: use buf_store/buf_load (a
+                    # set_store would convert the buffer to a set!)
+                    buf_store(db, k, 1, buf_load(sb, k, 1))
+                    k = k + 1
+                }
+                push(cnt)
+            }
+        } ELSE {
+            push(0)
+        }
+    }
+    ELSE IF bid == 48 {
+        DECL port : int<64> = pop()
+        IF port == 0 {
+            DECL st : int<64> = 0
+            IF dma_done == 1 {
+                st = 2
+            }
+            dma_done = 0
+            push(st)
+        } ELSE IF port == 20 {
+            push(dma_err)
+        } ELSE {
+            push(set_load(ioports, port))
+        }
+    }
+    ELSE IF bid == 49 {
+        DECL val : int<64> = pop()
+        DECL port : int<64> = pop()
+        DECL skip_push : int<64> = 0
+        IF port == 4 {
+            IF (val & 1) == 1 {
+                # start DMA
+                DECL sb : int<64> = set_load(mmap_slots, dma_src)
+                DECL db : int<64> = set_load(mmap_slots, dma_dst)
+                IF dma_src >= 0 && dma_src < 16 && dma_dst >= 0 && dma_dst < 16 && sb != 0 && db != 0 {
+                    DECL cnt : int<64> = dma_len
+                    IF cnt > len(sb) {
+                        cnt = len(sb)
+                    }
+                    DECL k : int<64> = 0
+                    WHILE k < cnt {
+                        buf_store(db, k, 1, buf_load(sb, k, 1))
+                        k = k + 1
+                    }
+                    dma_done = 1
+                    dma_err = 0
+                } ELSE {
+                    dma_done = 0
+                    dma_err = 1
+                }
+            }
+            IF (val & 2) == 2 {
+                # raise IRQ 7: the handler's result becomes this call's
+                # return value, so skip the trailing push(0). The
+                # interpreter continues at the handler; its RET leaves
+                # the result on the operand stack.
+                DECL f7 : int<64> = set_load(intr_fids, 7)
+                IF f7 >= 0 {
+                    call_user_vm(f7, 7)
+                    skip_push = 1
+                }
+            }
+        } ELSE IF port == 8 {
+            dma_src = val
+        } ELSE IF port == 12 {
+            dma_dst = val
+        } ELSE IF port == 16 {
+            dma_len = val
+        } ELSE {
+            set_store(ioports, port, val)
+        }
+        IF skip_push == 0 {
+            push(0)
+        }
+    }
+    ELSE IF bid == 50 {
+        # interrupt_register(irq, name)
+        DECL nm : int<64> = pop()
+        DECL irq : int<64> = pop()
+        DECL fid : int<64> = -1
+        DECL qi : int<64> = 0
+        WHILE qi < nfunc && fid < 0 {
+            IF buf_eq(set_load(fn_names, qi), nm) == 1 {
+                fid = qi
+            }
+            qi = qi + 1
+        }
+        IF irq >= 0 && irq < 256 && fid >= 0 {
+            set_store(intr_fids, irq, fid)
+            push(1)
+        } ELSE {
+            push(0)
+        }
+    }
+    ELSE IF bid == 51 {
+        DECL irq : int<64> = pop()
+        DECL fid : int<64> = -1
+        IF irq >= 0 && irq < 256 {
+            fid = set_load(intr_fids, irq)
+        }
+        IF fid < 0 {
+            push(0)
+        } ELSE {
+            call_user_vm(fid, irq)
+        }
+    }
+    ELSE IF bid == 52 {
+        # fn_id(name)
+        DECL nm : int<64> = pop()
+        DECL fid : int<64> = -1
+        DECL qi : int<64> = 0
+        WHILE qi < nfunc && fid < 0 {
+            IF buf_eq(set_load(fn_names, qi), nm) == 1 {
+                fid = qi
+            }
+            qi = qi + 1
+        }
+        push(fid)
+    }
+    ELSE {
+        push(0)
+    }
+}
+
+# ======================================================================
+# interpreter
+# ======================================================================
+FUNC run() {
+    ip = 0
+    # S2: no interrupt handlers registered initially (unset = -1; an
+    # unset set slot reads 0, which is a valid function id)
+    DECL qirq : int<64> = 0
+    WHILE qirq < 256 {
+        set_store(intr_fids, qirq, -1)
+        qirq = qirq + 1
+    }
+    WHILE halt == 0 {
+        # S1: advance to the next serial thread when the current body ends
+        IF th_mode == 1 {
+            IF ip >= th_end {
+                th_cur = th_cur + 1
+                IF th_cur >= th_cnt {
+                    th_mode = 0
+                    tid = 0
+                    ip = th_resume
+                } ELSE {
+                    tid = th_cur
+                    sp = th_base
+                    ip = th_start
+                }
+            }
+        }
+        IF ip >= ncode {
+            halt = 1
+        }
+        ELSE {
+            DECL op : int<64> = set_load(co_op, ip)
+            DECL a : int<64> = set_load(co_a, ip)
+            DECL b : int<64> = set_load(co_b, ip)
+            ip = ip + 1
+            IF op == 240 {
+                push(a)
+            }
+            ELSE IF op == 0 {
+                DECL t : int<64> = set_load(cp_t, a)
+                IF t == 1 {
+                    push(set_load(cp_f, a))
+                }
+                ELSE IF t == 2 {
+                    push(mkstr(set_load(cp_s, a)))
+                }
+                ELSE IF t == 3 {
+                    push(null)
+                }
+                ELSE {
+                    push(set_load(cp_i, a))
+                }
+            }
+            ELSE IF op == 1 || op == 6 {
+                pop()
+            }
+            ELSE IF op == 2 {
+                push(set_load(stk, sp - 1))
+            }
+            ELSE IF op == 3 {
+                DECL t : int<64> = set_load(stk, sp - 1)
+                set_store(stk, sp - 1, set_load(stk, sp - 2))
+                set_store(stk, sp - 2, t)
+            }
+            ELSE IF op == 4 {
+                DECL x : int<64> = set_load(stk, sp - 3)
+                DECL y : int<64> = set_load(stk, sp - 2)
+                DECL z : int<64> = set_load(stk, sp - 1)
+                set_store(stk, sp - 3, y)
+                set_store(stk, sp - 2, z)
+                set_store(stk, sp - 1, x)
+            }
+            ELSE IF op == 5 {
+                push(set_load(stk, sp - 2))
+            }
+            ELSE IF op == 7 {
+                DECL t : int<64> = set_load(stk, sp - 1)
+                set_store(stk, sp - 2, t)
+                sp = sp - 1
+            }
+            ELSE IF op == 8 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av + bv)
+            }
+            ELSE IF op == 9 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av - bv)
+            }
+            ELSE IF op == 10 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av * bv)
+            }
+            ELSE IF op == 11 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF bv == 0 {
+                    push(0)
+                }
+                ELSE {
+                    push(av / bv)
+                }
+            }
+            ELSE IF op == 12 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF bv == 0 {
+                    push(0)
+                }
+                ELSE {
+                    push(av % bv)
+                }
+            }
+            ELSE IF op == 13 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av ** bv)
+            }
+            ELSE IF op == 14 {
+                push(sqrt(pop()))
+            }
+            ELSE IF op == 15 {
+                push(-pop())
+            }
+            ELSE IF op == 16 {
+                push(pop() + 1)
+            }
+            ELSE IF op == 17 {
+                push(pop() - 1)
+            }
+            ELSE IF op == 18 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av & bv)
+            }
+            ELSE IF op == 19 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av | bv)
+            }
+            ELSE IF op == 20 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av ^ bv)
+            }
+            ELSE IF op == 21 {
+                DECL v : int<64> = pop()
+                IF v == 0 {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 22 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av << bv)
+            }
+            ELSE IF op == 23 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(ushr(av, bv))
+            }
+            ELSE IF op == 24 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                push(av >> bv)
+            }
+            ELSE IF op == 55 {
+                DECL v : int<64> = pop()
+                push(-(v + 1))
+            }
+            ELSE IF op == 56 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF bv == 0 {
+                    push(0)
+                }
+                ELSE {
+                    push(av //// bv)
+                }
+            }
+            ELSE IF op == 57 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av != 0 && bv != 0 {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 58 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av != 0 || bv != 0 {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 26 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av == bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 27 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av != bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 28 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av < bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 29 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av > bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 30 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av <= bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 31 {
+                DECL bv : int<64> = pop()
+                DECL av : int<64> = pop()
+                IF av >= bv {
+                    push(1)
+                }
+                ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 32 {
+                ip = a
+            }
+            ELSE IF op == 33 {
+                IF pop() == 0 {
+                    ip = a
+                }
+            }
+            ELSE IF op == 34 {
+                IF pop() != 0 {
+                    ip = a
+                }
+            }
+            ELSE IF op == 35 {
+                IF a < 53 {
+                    do_builtin(a)
+                }
+                ELSE {
+                    DECL fid : int<64> = a - 53
+                    DECL argc : int<64> = set_load(fn_ac, fid)
+                    DECL t0 : int<64> = sp - argc
+                    DECL k4 : int<64> = 0
+                    WHILE k4 < argc {
+                        set_store(lf, (fp + 1) * 512 + k4, set_load(stk, t0 + k4))
+                        k4 = k4 + 1
+                    }
+                    sp = t0
+                    set_store(cr_ip, ncr, ip)
+                    set_store(cr_fp, ncr, fp)
+                    ncr = ncr + 1
+                    fp = fp + 1
+                    ip = set_load(fn_cs, fid)
+                }
+            }
+            ELSE IF op == 36 {
+                IF ncr > 0 {
+                    ncr = ncr - 1
+                    ip = set_load(cr_ip, ncr)
+                    fp = set_load(cr_fp, ncr)
+                }
+            }
+            ELSE IF op == 37 {
+                IF nlp > 0 {
+                    DECL c : int<64> = set_load(lp_c, nlp - 1)
+                    c = c - 1
+                    IF c > 0 {
+                        set_store(lp_c, nlp - 1, c)
+                        set_store(lp_i, nlp - 1, set_load(lp_i, nlp - 1) + 1)
+                        ip = a
+                    }
+                    ELSE {
+                        nlp = nlp - 1
+                    }
+                }
+            }
+            ELSE IF op == 38 {
+                IF nlp > 0 {
+                    nlp = nlp - 1
+                }
+                ip = a
+            }
+            ELSE IF op == 39 {
+                ip = a
+            }
+            ELSE IF op == 47 {
+                # CALL_PATTERN: pattern 0 = matmul  C += A*B   (N x N int64)
+                IF a == 0 && b == 4 {
+                    DECL NN : int<64> = pop()
+                    DECL bid2 : int<64> = pop()
+                    DECL aid2 : int<64> = pop()
+                    DECL cid2 : int<64> = pop()
+                    DECL i2 : int<64> = 0
+                    WHILE i2 < NN {
+                        DECL j2 : int<64> = 0
+                        WHILE j2 < NN {
+                            DECL acc2 : int<64> = 0
+                            DECL k2 : int<64> = 0
+                            WHILE k2 < NN {
+                                acc2 = acc2 + (buf_load(aid2, i2 * NN + k2, 8) * buf_load(bid2, k2 * NN + j2, 8))
+                                k2 = k2 + 1
+                            }
+                            DECL o2 : int<64> = buf_load(cid2, i2 * NN + j2, 8)
+                            buf_store(cid2, i2 * NN + j2, 8, o2 + acc2)
+                            j2 = j2 + 1
+                        }
+                        i2 = i2 + 1
+                    }
+                } ELSE IF a == 1 && b == 7 {
+                    # conv: out[i*OW+j] += in[(i+k)*IW+(j+l)] * kern[k*K+l]
+                    DECL IW : int<64> = pop()
+                    DECL K : int<64> = pop()
+                    DECL OW : int<64> = pop()
+                    DECL OH : int<64> = pop()
+                    DECL kn : int<64> = pop()
+                    DECL inn : int<64> = pop()
+                    DECL outn : int<64> = pop()
+                    DECL i3 : int<64> = 0
+                    WHILE i3 < OH {
+                        DECL j3 : int<64> = 0
+                        WHILE j3 < OW {
+                            DECL acc3 : int<64> = 0
+                            DECL k3 : int<64> = 0
+                            WHILE k3 < K {
+                                DECL l3 : int<64> = 0
+                                WHILE l3 < K {
+                                    acc3 = acc3 + (buf_load(inn, (i3 + k3) * IW + (j3 + l3), 8) * buf_load(kn, k3 * K + l3, 8))
+                                    l3 = l3 + 1
+                                }
+                                k3 = k3 + 1
+                            }
+                            buf_store(outn, i3 * OW + j3, 8, buf_load(outn, i3 * OW + j3, 8) + acc3)
+                            j3 = j3 + 1
+                        }
+                        i3 = i3 + 1
+                    }
+                } ELSE {
+                    DECL di2 : int<64> = 0
+                    WHILE di2 < b {
+                        DECL dv2 : int<64> = pop()
+                        di2 = di2 + 1
+                    }
+                }
+            }
+            ELSE IF op == 48 {
+                # DEF_PATTERN: compile-time; no-op at runtime
+                DECL di3 : int<64> = 0
+                WHILE di3 < b {
+                    DECL dv3 : int<64> = pop()
+                    di3 = di3 + 1
+                }
+            }
+            ELSE IF op == 40 {
+                DECL ad : int<64> = a
+                IF set_load(kind_by_addr, ad) == 1 {
+                    push(set_load(objs, ad))
+                }
+                ELSE {
+                    push(set_load(num, ad))
+                }
+            }
+            ELSE IF op == 41 {
+                DECL ad : int<64> = a
+                DECL v : int<64> = pop()
+                IF set_load(kind_by_addr, ad) == 1 {
+                    set_store(objs, ad, v)
+                }
+                ELSE {
+                    set_store(num, ad, v)
+                }
+            }
+            ELSE IF op == 59 {
+                push(set_load(lf, fp * 512 + a))
+            }
+            ELSE IF op == 60 {
+                set_store(lf, fp * 512 + a, pop())
+            }
+            ELSE IF op == 61 {
+                # atomic_add(addr, delta) -> old (serial on the .tech VM)
+                DECL d61 : int<64> = pop()
+                DECL a61 : int<64> = pop()
+                DECL o61 : int<64> = set_load(num, a61)
+                set_store(num, a61, o61 + d61)
+                push(o61)
+            }
+            ELSE IF op == 62 {
+                # atomic_cas(addr, expected, new) -> old
+                DECL n62 : int<64> = pop()
+                DECL e62 : int<64> = pop()
+                DECL a62 : int<64> = pop()
+                DECL o62 : int<64> = set_load(num, a62)
+                IF o62 == e62 {
+                    set_store(num, a62, n62)
+                }
+                push(o62)
+            }
+            ELSE IF op == 63 {
+                # fence — memory ordering barrier (no-op when serial)
+            }
+            ELSE IF op == 64 {
+                # lock(addr) — acquire (no contention when serial)
+                DECL a64 : int<64> = pop()
+                set_store(lock_tab, a64, 1)
+            }
+            ELSE IF op == 65 {
+                # unlock(addr)
+                DECL a65 : int<64> = pop()
+                set_store(lock_tab, a65, 0)
+            }
+            ELSE IF op == 66 {
+                # THREAD(count): serial round-robin over the body
+                DECL cnt : int<64> = pop()
+                DECL bstart : int<64> = ip
+                DECL sc : int<64> = ip
+                DECL depth : int<64> = 0
+                DECL bend : int<64> = -1
+                WHILE sc < ncode && bend < 0 {
+                    IF set_load(co_op, sc) == 66 {
+                        depth = depth + 1
+                    } ELSE IF set_load(co_op, sc) == 67 {
+                        IF depth == 0 {
+                            bend = sc
+                        } ELSE {
+                            depth = depth - 1
+                        }
+                    }
+                    sc = sc + 1
+                }
+                IF bend < 0 {
+                    halt = 1
+                } ELSE {
+                    th_base = sp
+                    th_start = bstart
+                    th_end = bend
+                    th_resume = bend + 1
+                    th_cnt = cnt
+                    th_cur = 0
+                    tid = 0
+                    sp = th_base
+                    ip = th_start
+                    th_mode = 1
+                }
+            }
+            ELSE IF op == 67 {
+                # THREAD_END — boundary marker; never executed directly
+            }
+            ELSE IF op == 68 {
+                # thread_id()
+                push(tid)
+            }
+            ELSE IF op == 69 {
+                # PEEK(addr) -> 8-byte little-endian load from fake RAM
+                DECL a69 : int<64> = pop()
+                DECL v69 : int<64> = 0
+                IF a69 >= 0 && a69 <= 65528 {
+                    DECL k69 : int<64> = 0
+                    WHILE k69 < 8 {
+                        v69 = v69 | ((set_load(fake_ram, a69 + k69) & 255) << (k69 * 8))
+                        k69 = k69 + 1
+                    }
+                }
+                push(v69)
+            }
+            ELSE IF op == 70 {
+                # POKE(addr, val)
+                DECL v70 : int<64> = pop()
+                DECL a70 : int<64> = pop()
+                IF a70 >= 0 && a70 <= 65528 {
+                    DECL k70 : int<64> = 0
+                    WHILE k70 < 8 {
+                        set_store(fake_ram, a70 + k70, (v70 >> (k70 * 8)) & 255)
+                        k70 = k70 + 1
+                    }
+                }
+            }
+            ELSE IF op == 71 {
+                # PORT_IN(port)
+                DECL p71 : int<64> = pop()
+                IF p71 >= 0 && p71 < 256 {
+                    push(set_load(fake_ports, p71))
+                } ELSE {
+                    push(0)
+                }
+            }
+            ELSE IF op == 72 {
+                # PORT_OUT(port, byte)
+                DECL v72 : int<64> = pop()
+                DECL p72 : int<64> = pop()
+                IF p72 >= 0 && p72 < 256 {
+                    set_store(fake_ports, p72, v72 & 255)
+                }
+            }
+            ELSE IF op == 53 {
+                DECL ccnt : int<64> = pop()
+                set_store(lp_c, nlp, ccnt)
+                set_store(lp_i, nlp, 0)
+                nlp = nlp + 1
+            }
+            ELSE IF op == 54 {
+                push(set_load(lp_i, nlp - 1 - a))
+            }
+            ELSE IF op == 50 {
+                DECL v : int<64> = pop()
+                set_store(out, nout, v)
+                nout = nout + 1
+            }
+            ELSE IF op == 52 {
+                halt = 1
+            }
+            ELSE IF op == 51 {
+                # NOP
+            }
+            ELSE {
+                halt = 1
+            }
+        }
+    }
+}
+
+# ======================================================================
+# main
+# ======================================================================
+load_tbc()
+run()
+
+DECL oi : int<64> = 0
+WHILE oi < nout {
+    YIELD set_load(out, oi)
+    oi = oi + 1
+}

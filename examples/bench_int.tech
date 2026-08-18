@@ -1,0 +1,16 @@
+# bench_int.tech — pure-integer benchmark for the native backend (A4)
+DECL N : int<64> = 5000000
+DECL s : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < N {
+    s = s + (i * 7) % 100003
+    s = s - (i & 31)
+    i = i + 1
+}
+YIELD s
+# second workload: FLOW-counted loop, 1M iterations
+DECL t : int<64> = 0
+FLOW f ...[0..1000000] {
+    t += $i % 977
+}
+YIELD t

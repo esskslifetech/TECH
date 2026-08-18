@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+# techc — the TECH toolchain driver.
+#
+# Everything is .tech: the compiler (bootstrap/stage1/compiler.tech) and the
+# VM (bootstrap/stage1/vm.tech) are written in TECH and run on the C machine
+# (bootstrap/stage0/vm), the only non-.tech component (the "CPU").
+#
+#   techc compile <file.tech> [-o out.tbc]     compile .tech -> .tbc
+#   techc run    <file.tbc> [args...]          run .tbc on the .tech VM
+#   techc improve [n]                          self-improve: add n new
+#                                              functions to the auto-grown
+#                                              library (default 1)
+#   techc native <file.tech> [-o out.techbin]  compile to native x86-64 (.techbin)
+#   techc cross <file.tech> --arch 2|3 [-o out] compile to AArch64 (2) or RISC-V (3) .techbin
+#   techc runbin <file.techbin>                 run a native .techbin
+#   techc selfcheck                            verify s1==s2==s3 + tests
+set -e
+cd "$(dirname "$0")"
+
+S0="bootstrap/stage0/stage0"      # C seed: compiles the .tech compiler
+VM="bootstrap/stage0/vm"          # C machine: interprets .tbc
+COMPILER="bootstrap/stage1/compiler.tech"
+VM_TECH="bootstrap/stage1/vm.tech"
+JIT="bootstrap/stage0/techbin"
+CACHE="build"
+
+mkdir -p "$CACHE"
+S1="$CACHE/s1.tbc"
+VM_TBC="$CACHE/vm.tbc"
+
+# rebuild an artifact when its source is newer
+rebuild() {  # rebuild <out> <src> <buildcmd...>
+  if [ ! -f "$1" ] || [ "$2" -nt "$1" ]; then
+    shift 2
+    "$@" >/dev/null
+  fi
+}
+
+ensure_s1() {
+  rebuild "$S1" "$COMPILER" "$S0" "$COMPILER" "$S1"
+}
+ensure_vm() {
+  ensure_s1
+  # the .tech compiler takes exactly two args: <in.tech> <out.tbc>
+  rebuild "$VM_TBC" "$VM_TECH" "$VM" "$S1" "$VM_TECH" "$VM_TBC"
+}
+
+cmd_compile() {
+  local src="" out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) src="$1"; shift ;;
+    esac
+  done
+  [ -n "$src" ] || { echo "usage: techc compile <file.tech> [-o out]" >&2; exit 2; }
+  out="${out:-${src%.tech}.tbc}"
+  ensure_s1
+  # the .tech compiler takes exactly two args: <in.tech> <out.tbc>
+  "$VM" "$S1" "$src" "$out" >/dev/null
+  echo "techc: $src -> $out"
+}
+
+cmd_run() {
+  ensure_vm
+  local prog="$1"; shift
+  "$VM" "$VM_TBC" "$prog" "$@"
+}
+
+# Self-improvement in two phases (both driven by meta/selfimprove.tech,
+# a .tech program, on the .tech toolchain — no manual editing):
+#
+#   phase "template" — the seed emits the next hand-authored recipe
+#   phase "synth"    — the seed enumerates a grammar of candidate function
+#                      bodies; we compile and run every candidate through
+#                      compiler.tech + vm.tech and append the first one
+#                      that passes its property oracle (output == "0")
+#
+# After every step the grown library is recompiled and executed.
+cmd_improve() {
+  ensure_vm
+  local n="${1:-1}"
+  mkdir -p "$CACHE/gen"
+  # the seed is .tech: compile it once with compiler.tech
+  "$VM" "$S1" "meta/selfimprove.tech" "$CACHE/selfimprove.tbc" >/dev/null
+  local i=0
+  while [ "$i" -lt "$n" ]; do
+    echo "[improve] step $((i+1)): seed (selfimprove.tech) -> grow build/selflib.tech"
+    "$VM" "$VM_TBC" "$CACHE/selfimprove.tbc"
+    local phase="$(cat "$CACHE/gen/phase.txt" 2>/dev/null || echo done)"
+
+    if [ "$phase" = "done" ]; then
+      echo "[improve] library is at its fixed point; nothing more to add"
+      break
+    fi
+
+    if [ "$phase" = "synth" ]; then
+      local g="$(cat "$CACHE/gen/gen.txt" 2>/dev/null || echo 0)"
+      local tname="$(cat "$CACHE/gen/meta.txt" 2>/dev/null || echo target)"
+      local k=0 passed=0 winner=""
+      while [ -f "$CACHE/gen/c_${g}_${k}.tech" ]; do
+        if "$VM" "$S1" "$CACHE/gen/c_${g}_${k}.tech" "$CACHE/gen/c.tbc" >/dev/null 2>&1 \
+           && out=$("$VM" "$VM_TBC" "$CACHE/gen/c.tbc" 2>/dev/null) && [ "$out" = "0" ]; then
+          passed=$((passed+1))
+          [ -z "$winner" ] && winner=$k
+        fi
+        k=$((k+1))
+      done
+      if [ -n "$winner" ]; then
+        local body="$(grep -m1 'RETURN' "$CACHE/gen/c_${g}_${winner}.fn" | sed 's/^ *//')"
+        echo "[improve] synthesis '$tname': $passed/$k candidates verified; appending synth_${tname}_${g} ($body)"
+        cat "$CACHE/gen/c_${g}_${winner}.fn" >> "$CACHE/selflib.tech"
+        printf 'YIELD "synth_%s_%s(9)"\n' "$tname" "$g" >> "$CACHE/selflib.tech"
+        printf 'YIELD synth_%s_%s(9)\n' "$tname" "$g" >> "$CACHE/selflib.tech"
+      else
+        echo "[improve] synthesis '$tname': no verified candidate among $k"
+      fi
+    fi
+
+    if [ "$phase" = "synth3" ]; then
+      # PHASE 3: array synthesis (sort / binary search / reverse).
+      # Candidates are program skeletons verified by a property oracle;
+      # the winner's .fn AND its demo snippet (.t) are appended.
+      local g="$(cat "$CACHE/gen/gen.txt" 2>/dev/null || echo 0)"
+      local tname="$(cat "$CACHE/gen/meta.txt" 2>/dev/null || echo target)"
+      local k=0 passed=0 winner=""
+      while [ -f "$CACHE/gen/c_${g}_${k}.tech" ]; do
+        if "$VM" "$S1" "$CACHE/gen/c_${g}_${k}.tech" "$CACHE/gen/c.tbc" >/dev/null 2>&1 \
+           && out=$("$VM" "$VM_TBC" "$CACHE/gen/c.tbc" 2>/dev/null) && [ "$out" = "0" ]; then
+          passed=$((passed+1))
+          [ -z "$winner" ] && winner=$k
+        fi
+        k=$((k+1))
+      done
+      if [ -n "$winner" ]; then
+        echo "[improve] array synthesis '$tname': $passed/$k candidates verified; appending synth_${tname}_${g}"
+        cat "$CACHE/gen/c_${g}_${winner}.fn" >> "$CACHE/selflib.tech"
+        cat "$CACHE/gen/c_${g}_${winner}.t" >> "$CACHE/selflib.tech"
+      else
+        echo "[improve] array synthesis '$tname': no verified candidate among $k"
+      fi
+    fi
+
+    echo "[improve] recompile the grown library with compiler.tech..."
+    "$VM" "$S1" "$CACHE/selflib.tech" "$CACHE/selflib.tbc" >/dev/null
+    echo "[improve] run the grown library on vm.tech:"
+    "$VM" "$VM_TBC" "$CACHE/selflib.tbc"
+    i=$((i+1))
+  done
+}
+
+cmd_selfmodify() {
+  # X2: self-modifying compiler. Run the meta-compiler, rebuild the
+  # compiler from the lean source, and keep the change ONLY if the
+  # fixed point (s1==s2==s3), stage0==s2 byte-identity and functional
+  # gates all pass. The transformation is committed by the gate.
+  ensure_vm
+  local n="${1:-1}"
+  local i=0
+  for (( i=0; i<n; i++ )); do
+    echo "[selfmodify] generation $((i+1)): meta-compiler rewrites compiler.tech"
+    "$VM" "$S1" "meta/meta_compiler.tech" "$CACHE/mc.tbc" >/dev/null
+    "$VM" "$CACHE/mc.tbc" >/dev/null
+    local LEAN="$CACHE/gen/compiler_lean.tech"
+    local orig=$(sed -n '1p' "$CACHE/gen/mc_metrics.txt")
+    local lean=$(sed -n '2p' "$CACHE/gen/mc_metrics.txt")
+    local ndead=$(sed -n '3p' "$CACHE/gen/mc_metrics.txt")
+    echo "[selfmodify] lines $orig -> $lean, dead functions removed: $ndead"
+    if cmp -s "$COMPILER" "$LEAN"; then
+      echo "[selfmodify] no change produced; meta-compiler fixed point reached"
+      return 0
+    fi
+    # ---- gate 1: fixed point from the lean source ----
+    "$S0" "$LEAN" "$CACHE/l1.tbc" >/dev/null
+    "$VM" "$CACHE/l1.tbc" "$LEAN" "$CACHE/l2.tbc" >/dev/null
+    "$VM" "$CACHE/l2.tbc" "$LEAN" "$CACHE/l3.tbc" >/dev/null
+    if ! cmp -s "$CACHE/l1.tbc" "$CACHE/l2.tbc" || ! cmp -s "$CACHE/l2.tbc" "$CACHE/l3.tbc"; then
+      echo "[selfmodify] GATE FAILED: lean compiler is not a fixed point; reverting"
+      return 1
+    fi
+    # ---- gate 2: stage0 (C seed) == lean compiler, byte-identical ----
+    local ok=1
+    for t in loops cond strings s1demo; do
+      "$S0" "bootstrap/s1/$t.tech" "$CACHE/g_s0_$t.tbc" >/dev/null
+      "$VM" "$CACHE/l2.tbc" "bootstrap/s1/$t.tech" "$CACHE/g_t_$t.tbc" >/dev/null
+      cmp -s "$CACHE/g_s0_$t.tbc" "$CACHE/g_t_$t.tbc" || { echo "[selfmodify] byte-identity FAILED on $t"; ok=0; }
+    done
+    "$S0" "examples/f_test.tech" "$CACHE/g_f_s0.tbc" >/dev/null
+    "$VM" "$CACHE/l2.tbc" "examples/f_test.tech" "$CACHE/g_f_t.tbc" >/dev/null
+    cmp -s "$CACHE/g_f_s0.tbc" "$CACHE/g_f_t.tbc" || { echo "[selfmodify] byte-identity FAILED on f_test"; ok=0; }
+    # ---- gate 3: functional ----
+    local lo="$("$VM" "$CACHE/g_t_loops.tbc" 2>/dev/null | tr '\n' ' ')"
+    [ "$lo" = "7 199 4950 " ] || { echo "[selfmodify] functional FAILED (loops: $lo)"; ok=0; }
+    if [ "$ok" != "1" ]; then
+      echo "[selfmodify] GATE FAILED; reverting"
+      return 1
+    fi
+    # ---- timing: C-seed bootstrap self-compile, old vs lean (median of 3) ----
+    local o1 o2 o3 n1 n2 n3
+    local t0 t1 t2 t3 r
+    t0=$(date +%s%3N); "$S0" "$COMPILER" /dev/null >/dev/null 2>&1; t1=$(date +%s%3N); o1=$((t1-t0))
+    t2=$(date +%s%3N); "$S0" "$LEAN" /dev/null >/dev/null 2>&1; t3=$(date +%s%3N); n1=$((t3-t2))
+    t0=$(date +%s%3N); "$S0" "$COMPILER" /dev/null >/dev/null 2>&1; t1=$(date +%s%3N); o2=$((t1-t0))
+    t2=$(date +%s%3N); "$S0" "$LEAN" /dev/null >/dev/null 2>&1; t3=$(date +%s%3N); n2=$((t3-t2))
+    t0=$(date +%s%3N); "$S0" "$COMPILER" /dev/null >/dev/null 2>&1; t1=$(date +%s%3N); o3=$((t1-t0))
+    t2=$(date +%s%3N); "$S0" "$LEAN" /dev/null >/dev/null 2>&1; t3=$(date +%s%3N); n3=$((t3-t2))
+    local oldms=$(( (o1+o2+o3)/3 )) newms=$(( (n1+n2+n3)/3 ))
+    local pct=0
+    [ "$oldms" -gt 0 ] && pct=$(( (oldms-newms)*100/oldms ))
+    # ---- commit ----
+    cp "$LEAN" "$COMPILER"
+    echo "[selfmodify] COMMITTED (gates green): C-seed self-compile $oldms ms -> $newms ms (${pct}% faster); output byte-identical"
+  done
+}
+
+cmd_selfcheck() {
+  ensure_vm
+  echo "[selfcheck] stage0 -> s1"
+  "$S0" "$COMPILER" "$CACHE/s1.tbc"
+  echo "[selfcheck] s1 (self-compile) -> s2"
+  "$VM" "$CACHE/s1.tbc" "$COMPILER" "$CACHE/s2.tbc"
+  echo "[selfcheck] s2 -> s3"
+  "$VM" "$CACHE/s2.tbc" "$COMPILER" "$CACHE/s3.tbc"
+  if cmp -s "$CACHE/s1.tbc" "$CACHE/s2.tbc" && cmp -s "$CACHE/s2.tbc" "$CACHE/s3.tbc"; then
+    echo "[selfcheck] OK: s1 == s2 == s3 (deterministic self-compilation)"
+  else
+    echo "[selfcheck] FAIL: generations differ" >&2
+    exit 1
+  fi
+  for t in loops cond strings s1demo; do
+    "$S0" "bootstrap/s1/$t.tech" "$CACHE/s0_$t.tbc" >/dev/null 2>&1
+    "$VM" "$CACHE/s2.tbc" "bootstrap/s1/$t.tech" "$CACHE/t_$t.tbc" >/dev/null 2>&1
+    if ! cmp -s "$CACHE/s0_$t.tbc" "$CACHE/t_$t.tbc"; then
+      echo "[selfcheck] FAIL: $t output differs from stage0" >&2; exit 1
+    fi
+    echo "[selfcheck] $t: .tech compiler output == stage0 output"
+  done
+  echo "[selfcheck] OK: every S1 test compiles identically; chain verified"
+}
+
+cmd_native() {
+  local src=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) src="$1"; shift ;;
+    esac
+  done
+  [ -n "$src" ] || { echo "usage: techc native <file.tech> [-o out.techbin]" >&2; exit 2; }
+  local tbc="${src%.tech}.tbc"
+  cmd_compile "$src" -o "$tbc" >/dev/null
+  "$JIT" "$tbc" "${out:-${src%.tech}.techbin}"
+}
+
+cmd_cross() {
+  local src="" arch="" out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --arch) arch="$2"; shift 2 ;;
+      -o) out="$2"; shift 2 ;;
+      *) src="$1"; shift ;;
+    esac
+  done
+  [ -n "$src" ] && [ -n "$arch" ] || { echo "usage: techc cross <file.tech> --arch 2|3 [-o out.techbin]" >&2; exit 2; }
+  case "$arch" in 2|3) ;; *) echo "techc: arch must be 2 (AArch64) or 3 (RISC-V)" >&2; exit 2 ;; esac
+  local tbc="${src%.tech}.tbc"
+  cmd_compile "$src" -o "$tbc" >/dev/null
+  out="${out:-${src%.tech}.techbin}"
+  "$JIT" techbin-cross "$arch" "$tbc" "$out"
+}
+
+cmd_runbin() {
+  "$JIT" techbin-run "$1"
+}
+
+case "${1:-}" in
+  compile) shift; cmd_compile "$@";;
+  run)     shift; cmd_run "$@";;
+  native)  shift; cmd_native "$@";;
+  runbin)  shift; cmd_runbin "$@";;
+  cross)   shift; cmd_cross "$@";;
+  improve) shift; cmd_improve "$@";;
+  selfmodify) shift; cmd_selfmodify "$@";;
+  selfcheck) cmd_selfcheck;;
+  *) echo "usage: techc compile <file.tech> [-o out] | run <file.tbc> [args] | improve [n] | selfcheck" >&2; exit 2;;
+esac

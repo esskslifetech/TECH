@@ -1,0 +1,33 @@
+# macro_test.tech — D2: object-like + function-like textual macros (v1)
+#
+# v1 scope: single-line bodies; arguments are substituted as raw text
+# without further macro expansion (single pass — a macro body or an
+# argument that names another macro is NOT re-expanded); expansion is
+# skipped inside "..." strings and after # comments. Macro definitions
+# must appear at top level (outside MATCH blocks) and in the main source
+# file (imported libraries are spliced after collection).
+
+MACRO TWO = 2
+MACRO THREE = 3
+MACRO SQ(x) = ((x) * (x))
+MACRO CUBE(x) = ((x) * (x) * (x))
+MACRO ADD3(a, b, c) = ((a) + (b) + (c))
+MACRO AREA(w, h) = ((w) * (h))
+
+FUNC use_macros(w : int<64>) : int<64> {
+    RETURN AREA(w, 10) + SQ(2)
+}
+
+YIELD SQ(5)                 # 25
+YIELD CUBE(3)               # 27
+YIELD ADD3(1, 2, 3)         # 6
+YIELD AREA(4, 10)           # 40
+YIELD TWO * THREE           # 6
+YIELD use_macros(7)         # 7*10 + 4 = 74
+# word boundary: SQ must not expand inside the identifier SQUARE
+DECL SQUARE : int<64> = 100
+YIELD SQUARE                # 100
+# strings are not expanded
+YIELD len(strbuf("SQ(5)"))  # 5
+# SQ(5) inside a comment is ignored
+YIELD 0
