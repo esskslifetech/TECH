@@ -1,0 +1,22 @@
+# examples/dist_node.tech — S3 distributed worker node.
+# Usage: vm dist_node.tbc <port>
+IMPORT stdlib/distributed
+
+# atoi for the port argument
+DECL an_s : str<utf8> = arg(0)
+DECL an_b : buf<> = strbuf(an_s)
+DECL an_v : int<64> = 0
+DECL an_i : int<64> = 0
+WHILE an_i < len(an_b) {
+    DECL c : int<64> = an_b[an_i]
+    IF c >= 48 && c <= 57 {
+        an_v = an_v * 10 + (c - 48)
+    }
+    an_i = an_i + 1
+}
+
+YIELD "node: dialing port"
+YIELD an_v
+DECL jobs : int<64> = dist_node(strbuf("127.0.0.1"), an_v)
+YIELD "node: jobs done:"
+YIELD jobs

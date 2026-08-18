@@ -1,0 +1,112 @@
+# stdlib/gpu.tech — S2.1: heterogeneous compute target (device model).
+#
+# The plan's host API, exactly:
+#   gpu_alloc(words) -> slot        device buffer allocation
+#   gpu_copy_to(slot, buf, n)       host -> device
+#   gpu_copy_from(slot, buf, n)     device -> host
+#   gpu_set_kernel(fid)             kernel = int->int function (call_fn id)
+#   gpu_launch(slot, grid)          map kernel over [0,grid) in place
+#   gpu_free(slot)
+#
+# Execution engine: the deterministic TECH device model — the same role the
+# fake 64 KiB RAM plays for peek/poke on the interpreters. Every launch is
+# a data-parallel map; element order is fixed (0..grid), so results are
+# byte-identical to any conceivable hardware schedule. A real CUDA/SPIR-V
+# backend swaps only the engine, not the API (see docs/EVOLUTION.md).
+#
+# 16 slots; each up to 1 MiB words. All state global (machine contract).
+
+DECL gpu_base : buf<128, int<64>> = null       # slot -> arena word offset
+DECL gpu_len : buf<128, int<64>> = null        # slot -> words
+DECL gpu_used : buf<128, int<64>> = null
+DECL gpu_arena : buf<16777216, int<64>> = null # 2M words over 16 slots
+DECL gpu_next : int<64> = 0                    # arena bump pointer
+DECL gpu_kernel : int<64> = 0 - 1
+
+FUNC gpu_alloc(words : int<64>) : int<64> {
+    IF words > 1048576 {
+        RETURN 0 - 1
+    }
+    DECL s : int<64> = 0
+    DECL found : int<64> = 0 - 1
+    WHILE s < 16 && found < 0 {
+        IF gpu_used[s] == 0 {
+            found = s
+        }
+        s = s + 1
+    }
+    IF found < 0 {
+        RETURN 0 - 1
+    }
+    gpu_used[found] = 1
+    gpu_base[found] = gpu_next
+    gpu_len[found] = words
+    gpu_next = gpu_next + words
+    DECL i : int<64> = 0
+    WHILE i < words {
+        gpu_arena[gpu_base[found] + i] = 0
+        i = i + 1
+    }
+    RETURN found
+}
+
+FUNC gpu_copy_to(slot : int<64>, src : buf<16777216, int<64>>, n : int<64>) : int<64> {
+    IF slot < 0 || slot >= 16 || gpu_used[slot] == 0 {
+        RETURN 0 - 1
+    }
+    IF n > gpu_len[slot] {
+        RETURN 0 - 1
+    }
+    DECL i : int<64> = 0
+    WHILE i < n {
+        gpu_arena[gpu_base[slot] + i] = src[i]
+        i = i + 1
+    }
+    RETURN n
+}
+
+FUNC gpu_copy_from(slot : int<64>, dst : buf<16777216, int<64>>, n : int<64>) : int<64> {
+    IF slot < 0 || slot >= 16 || gpu_used[slot] == 0 {
+        RETURN 0 - 1
+    }
+    IF n > gpu_len[slot] {
+        RETURN 0 - 1
+    }
+    DECL i : int<64> = 0
+    WHILE i < n {
+        dst[i] = gpu_arena[gpu_base[slot] + i]
+        i = i + 1
+    }
+    RETURN n
+}
+
+FUNC gpu_set_kernel(fid : int<64>) {
+    gpu_kernel = fid
+}
+
+# gpu_launch(slot, grid): in-place parallel map  a[i] = kernel(a[i])
+# deterministic schedule: ascending index order
+FUNC gpu_launch(slot : int<64>, grid : int<64>) : int<64> {
+    IF gpu_kernel < 0 {
+        RETURN 0 - 1
+    }
+    IF slot < 0 || slot >= 16 || gpu_used[slot] == 0 {
+        RETURN 0 - 1
+    }
+    IF grid > gpu_len[slot] {
+        RETURN 0 - 1
+    }
+    DECL i : int<64> = 0
+    WHILE i < grid {
+        DECL x : int<64> = gpu_arena[gpu_base[slot] + i]
+        gpu_arena[gpu_base[slot] + i] = call_fn(gpu_kernel, x)
+        i = i + 1
+    }
+    RETURN grid
+}
+
+FUNC gpu_free(slot : int<64>) {
+    IF slot >= 0 && slot < 16 {
+        gpu_used[slot] = 0
+    }
+}

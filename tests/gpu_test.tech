@@ -1,0 +1,76 @@
+# tests/gpu_test.tech — S2.1 device-model + S4 NUMA verification.
+IMPORT stdlib/gpu
+IMPORT stdlib/numa
+
+DECL fails : int<64> = 0
+
+# kernel: f(x) = x*x + 1 (elements are indices shifted +1 for visibility)
+FUNC ksquare(x : int<64>) : int<64> {
+    RETURN x * x + 1
+}
+
+DECL N : int<64> = 1024
+DECL host : buf<8192, int<64>> = null
+DECL i : int<64> = 0
+WHILE i < N {
+    host[i] = i
+    i = i + 1
+}
+
+DECL slot : int<64> = gpu_alloc(N)
+YIELD "slot:"
+YIELD slot
+YIELD "copied-in:"
+YIELD gpu_copy_to(slot, host, N)
+
+gpu_set_kernel(fn_id("ksquare"))
+YIELD "launched:"
+YIELD gpu_launch(slot, N)
+
+DECL back : buf<8192, int<64>> = null
+gpu_copy_from(slot, back, N)
+
+i = 0
+WHILE i < N {
+    IF back[i] != i * i + 1 {
+        fails = fails + 1
+    }
+    i = i + 1
+}
+YIELD "spot back[10], back[1023]:"
+YIELD back[10]
+YIELD back[1023]
+gpu_free(slot)
+DECL slot2 : int<64> = gpu_alloc(16)
+IF slot2 != slot {
+    fails = fails + 1                      # slot reuse required
+}
+gpu_free(slot2)
+
+# NUMA distribution: 3 allocs on node 2, threads bound round-robin
+DECL h1 : int<64> = numa_alloc(2, 100)
+DECL h2 : int<64> = numa_alloc(2, 50)
+DECL h3 : int<64> = numa_alloc(1, 10)
+IF numa_node_of(h1) != 2 || numa_node_of(h2) != 2 || numa_node_of(h3) != 1 {
+    fails = fails + 1
+}
+numa_w(h2, 7, 4242)
+IF numa_r(h2, 7) != 4242 {
+    fails = fails + 1
+}
+IF numa_count(2) != 2 || numa_count(1) != 1 {
+    fails = fails + 1
+}
+numa_bind(5, 2)
+IF numa_node_for(5) != 2 {
+    fails = fails + 1
+}
+
+YIELD "failures:"
+YIELD fails
+IF fails == 0 {
+    YIELD "gpu+numa: PASS"
+}
+ELSE {
+    YIELD "gpu+numa: FAIL"
+}

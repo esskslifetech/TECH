@@ -1,0 +1,48 @@
+# stdlib/scheduler.tech — S1: deterministic static work partitioning.
+#
+# The scheduler partitions [0,total) across `parts` workers in contiguous,
+# balanced chunks (first `rem` workers get one extra). Determinism is by
+# construction: every element is owned by exactly one worker, so parallel
+# writes never race, and OUT-stream merging is thread-id ordered.
+#
+# Ranges pack into one int<64>: packed = (start << 32) | len.
+
+# sched_part(tid, parts, total) -> packed range for worker tid
+FUNC sched_part(tid : int<64>, parts : int<64>, total : int<64>) : int<64> {
+    DECL base : int<64> = total //// parts
+    DECL rem : int<64> = total % parts
+    DECL start : int<64> = 0
+    DECL ln : int<64> = base
+    IF tid < rem {
+        start = tid * (base + 1)
+        ln = base + 1
+    }
+    ELSE {
+        start = rem * (base + 1) + (tid - rem) * base
+    }
+    RETURN (start << 32) | ln
+}
+
+FUNC sched_start(packed : int<64>) : int<64> {
+    RETURN packed >> 32
+}
+
+FUNC sched_len(packed : int<64>) : int<64> {
+    RETURN packed & 4294967295
+}
+
+# workers chosen for a problem size at a threshold (plan: META
+# @parallel_threshold(64) default)
+FUNC sched_choose(total : int<64>, threshold : int<64>, cap : int<64>) : int<64> {
+    IF total < threshold {
+        RETURN 1
+    }
+    DECL w : int<64> = total //// threshold
+    IF w > cap {
+        w = cap
+    }
+    IF w < 1 {
+        w = 1
+    }
+    RETURN w
+}

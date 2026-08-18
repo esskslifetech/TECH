@@ -1,0 +1,193 @@
+# stdlib/distributed.tech — S3: distributed-computation wire protocol.
+#
+# Node protocol over the machine's TCP builtins (net_connect/send/recv):
+#
+#   coordinator -> node:   "JOB <id> <start> <count>\n"
+#   node -> coordinator:   "DONE <id> <result>\n"
+#
+# A node connects, loops receiving jobs, computes its partition of the
+# workload (sum of i*i over [start, start+count) — the reference kernel),
+# replies, and exits on "HALT\n". Deterministic: partitions are disjoint
+# (stdlib/scheduler semantics) and the merge is id-ordered at the
+# coordinator.
+#
+# Wire helpers are line/ASCII based — exactly what the .tpgo and audit
+# formats use — byte-identical across architectures.
+
+# ---- parse "JOB <id> <start> <count>" from a received buffer ----
+DECL dj_id : int<64> = 0
+DECL dj_start : int<64> = 0
+DECL dj_count : int<64> = 0
+DECL dj_kind : int<64> = 0          # 0 none, 1 JOB, 2 HALT
+
+FUNC dist_upto(b : buf<>, i : int<64>, end : int<64>, stop : int<64>) : int<64> {
+    # parse number starting at i until byte `stop` or end -> value; cursor
+    # returned via dj_cur
+    RETURN 0
+}
+
+DECL dj_cur : int<64> = 0
+FUNC dist_parse_int(b : buf<>, n : int<64>) : int<64> {
+    # skip separators, then consume digits
+    DECL sk : int<64> = 0
+    WHILE sk == 0 {
+        IF dj_cur >= n {
+            sk = 1
+        }
+        ELSE {
+            DECL c0 : int<64> = b[dj_cur]
+            IF c0 >= 48 && c0 <= 57 {
+                sk = 1
+            }
+            ELSE {
+                dj_cur = dj_cur + 1
+            }
+        }
+    }
+    DECL v : int<64> = 0
+    WHILE dj_cur < n {
+        DECL c : int<64> = b[dj_cur]
+        IF c >= 48 && c <= 57 {
+            v = v * 10 + (c - 48)
+            dj_cur = dj_cur + 1
+        }
+        ELSE {
+            RETURN v
+        }
+    }
+    RETURN v
+}
+
+FUNC dist_parse_line(b : buf<>) : int<64> {
+    dj_kind = 0
+    dj_id = 0
+    dj_start = 0
+    dj_count = 0
+    DECL n : int<64> = len(b)
+    IF n < 4 {
+        RETURN 0
+    }
+    DECL j : int<64> = 1
+    IF b[0] == 74 && b[1] == 79 && b[2] == 66 {
+        dj_cur = 3
+        dj_id = dist_parse_int(b, n)
+        dj_start = dist_parse_int(b, n)
+        dj_count = dist_parse_int(b, n)
+        dj_kind = 1
+        RETURN 1
+    }
+    IF b[0] == 72 && b[1] == 65 && b[2] == 76 && b[3] == 84 {
+        dj_kind = 2
+        RETURN 2
+    }
+    RETURN 0
+}
+
+# ---- build "DONE <id> <result>\n" into out ----
+DECL dd_digits : buf<192, int<64>> = null
+FUNC dist_put_int(out : buf<>, v0 : int<64>) {
+    DECL v : int<64> = v0
+    IF v < 0 {
+        out[len(out)] = 45
+        v = 0 - v
+    }
+    DECL nd : int<64> = 0
+    IF v == 0 {
+        out[len(out)] = 48
+        RETURN 0
+    }
+    WHILE v > 0 {
+        dd_digits[nd] = v % 10
+        v = v //// 10
+        nd = nd + 1
+    }
+    WHILE nd > 0 {
+        out[len(out)] = 48 + dd_digits[nd - 1]
+        nd = nd - 1
+    }
+    RETURN 0
+}
+
+FUNC dist_build_done(out : buf<>, id : int<64>, result : int<64>) {
+    out[len(out)] = 68
+    out[len(out)] = 79
+    out[len(out)] = 78
+    out[len(out)] = 69
+    out[len(out)] = 32
+    dist_put_int(out, id)
+    out[len(out)] = 32
+    dist_put_int(out, result)
+    out[len(out)] = 10
+}
+
+# ---- the reference partition kernel: sum i*i over [start, start+count) ----
+FUNC dist_kernel(start : int<64>, count : int<64>) : int<64> {
+    DECL acc : int<64> = 0
+    DECL i : int<64> = start
+    WHILE i < start + count {
+        acc = acc + i * i
+        i = i + 1
+    }
+    RETURN acc
+}
+
+# ---- node driver: dial coordinator, serve jobs until HALT ----
+# dist_node(host, port) -> number of jobs executed
+DECL dn_buf : buf<> = strbuf("")
+DECL dn_reply : buf<> = strbuf("")
+DECL dn_acc : buf<> = strbuf("")             # TCP reassembly buffer
+
+FUNC dist_node(host : buf<>, port : int<64>) : int<64> {
+    DECL fd : int<64> = net_connect(mkstr(host), port)
+    IF fd < 0 {
+        RETURN 0 - 1
+    }
+    DECL jobs : int<64> = 0
+    DECL run : int<64> = 1
+    WHILE run == 1 {
+        dn_buf = net_recv(fd, 1024)
+        IF len(dn_buf) == 0 {
+            run = 0                          # coordinator gone
+        }
+        ELSE {
+            DECL t : int<64> = 0
+            WHILE t < len(dn_buf) {
+                dn_acc[len(dn_acc)] = dn_buf[t]
+                t = t + 1
+            }
+            # process every complete line in the accumulator
+            DECL draining : int<64> = 1
+            WHILE draining == 1 {
+                DECL e : int<64> = 0
+                DECL nl : int<64> = 0 - 1
+                WHILE e < len(dn_acc) && nl < 0 {
+                    IF dn_acc[e] == 10 {
+                        nl = e
+                    }
+                    e = e + 1
+                }
+                IF nl < 0 {
+                    draining = 0             # wait for more bytes
+                }
+                ELSE {
+                    DECL line : buf<> = slice(dn_acc, 0, nl)
+                    dn_acc = slice(dn_acc, nl + 1, len(dn_acc) - nl - 1)
+                    DECL k : int<64> = dist_parse_line(line)
+                    IF k == 2 {
+                        run = 0
+                        draining = 0
+                    }
+                    IF k == 1 {
+                        DECL r : int<64> = dist_kernel(dj_start, dj_count)
+                        dn_reply = strbuf("")
+                        dist_build_done(dn_reply, dj_id, r)
+                        net_send(fd, dn_reply)
+                        jobs = jobs + 1
+                    }
+                }
+            }
+        }
+    }
+    net_close(fd)
+    RETURN jobs
+}

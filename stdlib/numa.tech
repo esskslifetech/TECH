@@ -1,0 +1,59 @@
+# stdlib/numa.tech — S4: NUMA-aware allocation (deterministic model).
+#
+# 4 nodes, each a private arena (machine-private memory), mirroring real
+# first-touch placement. Handles encode node in the high byte:
+#   handle = (node << 60) + arena offset   (offset words)
+# numa_bind(thread, node) records soft affinity; numa_count(node) yields
+# allocation totals — verifiable distribution, deterministic addresses.
+
+DECL numa_arenas : buf<4194304, int<64>> = null   # 4 x 128K words
+DECL numa_bump : buf<32, int<64>> = null
+DECL numa_allocs : buf<32, int<64>> = null        # per-node alloc count
+DECL numa_affinity : buf<2048, int<64>> = null    # thread -> node
+
+FUNC numa_alloc(node : int<64>, words : int<64>) : int<64> {
+    IF node < 0 || node > 3 {
+        RETURN 0 - 1
+    }
+    IF words < 1 || words > 131072 {
+        RETURN 0 - 1
+    }
+    DECL off : int<64> = numa_bump[node]
+    IF off + words > 131072 {
+        RETURN 0 - 1
+    }
+    numa_bump[node] = off + words
+    numa_allocs[node] = numa_allocs[node] + 1
+    RETURN (node << 60) | off
+}
+
+FUNC numa_node_of(h : int<64>) : int<64> {
+    IF h < 0 {
+        RETURN 0 - 1
+    }
+    RETURN h >> 60
+}
+
+FUNC numa_w(h : int<64>, off : int<64>, v : int<64>) {
+    DECL node : int<64> = h >> 60
+    DECL base : int<64> = h & 1152921504606846975
+    numa_arenas[node * 131072 + base + off] = v
+}
+
+FUNC numa_r(h : int<64>, off : int<64>) : int<64> {
+    DECL node : int<64> = h >> 60
+    DECL base : int<64> = h & 1152921504606846975
+    RETURN numa_arenas[node * 131072 + base + off]
+}
+
+FUNC numa_bind(tid : int<64>, node : int<64>) {
+    numa_affinity[tid & 255] = node
+}
+
+FUNC numa_node_for(tid : int<64>) : int<64> {
+    RETURN numa_affinity[tid & 255]
+}
+
+FUNC numa_count(node : int<64>) : int<64> {
+    RETURN numa_allocs[node]
+}

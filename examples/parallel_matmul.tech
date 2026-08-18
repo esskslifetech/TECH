@@ -1,0 +1,84 @@
+# examples/parallel_matmul.tech — S1 verification: THREAD 4 partition of a
+# matmul must be byte-identical to the sequential reference (plan:
+# "make test-parallel": THREAD N { ... } output == FLOW { ... } output).
+#
+# Each thread owns a contiguous, disjoint row band (stdlib/scheduler), so
+# there are no races: parallel result == sequential result by construction.
+# The THREAD body mirrors the sequential loops exactly.
+
+IMPORT stdlib/scheduler
+
+DECL N : int<64> = 16
+DECL A : buf<2048, int<64>> = null
+DECL B : buf<2048, int<64>> = null
+DECL C : buf<2048, int<64>> = null
+DECL R : buf<2048, int<64>> = null
+
+FLOW fillA ...[0..N, 0..N] {
+    A[$i * N + $j] = $i * N + $j + 1
+}
+FLOW fillB ...[0..N, 0..N] {
+    B[$i * N + $j] = (($i * N + $j) % 7) + 1
+}
+
+# ---- sequential reference: plain counted triple loop ----
+DECL si : int<64> = 0
+WHILE si < N {
+    DECL sj : int<64> = 0
+    WHILE sj < N {
+        DECL sk : int<64> = 0
+        WHILE sk < N {
+            R[si * N + sj] = R[si * N + sj] + A[si * N + sk] * B[sk * N + sj]
+            sk = sk + 1
+        }
+        sj = sj + 1
+    }
+    si = si + 1
+}
+
+# ---- parallel: THREAD 4, each does rows [start, start+len) ----
+DECL NT : int<64> = 4
+THREAD 4 {
+    DECL t : int<64> = thread_id()
+    DECL pk : int<64> = sched_part(t, 4, 16)
+    DECL r0 : int<64> = sched_start(pk)
+    DECL rn : int<64> = sched_len(pk)
+    DECL i : int<64> = r0
+    WHILE i < r0 + rn {
+        DECL j : int<64> = 0
+        WHILE j < 16 {
+            DECL k : int<64> = 0
+            WHILE k < 16 {
+                C[i * 16 + j] = C[i * 16 + j] + A[i * 16 + k] * B[k * 16 + j]
+                k = k + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+# ---- verify byte-identical + yield summary ----
+DECL bad : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < N * N {
+    IF C[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD "parallel rows per thread:"
+YIELD N //// NT
+YIELD "mismatches (parallel vs sequential):"
+YIELD bad
+YIELD "C[0] C[N*N-1]:"
+YIELD C[0]
+YIELD C[N * N - 1]
+DECL tot : int<64> = 0
+DECL q : int<64> = 0
+WHILE q < N * N {
+    tot = tot + C[q]
+    q = q + 1
+}
+YIELD "sum:"
+YIELD tot

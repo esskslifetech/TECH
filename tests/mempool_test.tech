@@ -1,0 +1,73 @@
+# tests/mempool_test.tech — S4 memory-model verification.
+IMPORT stdlib/mempool
+
+DECL fails : int<64> = 0
+
+# pool: 4 blocks of 64 bytes
+mp_create(64, 4)
+YIELD "avail-start:"
+YIELD mp_avail()
+
+DECL a : int<64> = mp_alloc()
+DECL b : int<64> = mp_alloc()
+mp_set(a, 0, 111)
+mp_set(a, 7, 777)
+mp_set(b, 0, 222)
+YIELD "blocks a,b:"
+YIELD a
+YIELD b
+IF mp_w(a, 0) != 111 || mp_w(a, 7) != 777 || mp_w(b, 0) != 222 {
+    fails = fails + 1
+}
+
+# exhaustion: only 4 blocks
+DECL c : int<64> = mp_alloc()
+DECL d : int<64> = mp_alloc()
+DECL e : int<64> = mp_alloc()
+IF e != 0 - 1 {
+    fails = fails + 1
+}
+
+# free + deterministic LIFO reuse: free b -> next alloc must return b
+mp_free(b)
+DECL f : int<64> = mp_alloc()
+IF f != b {
+    fails = fails + 1
+}
+
+# region: mark, allocate two, release -> both reinstate
+mp_free(f)
+mp_free(d)
+mp_free(c)
+mp_free(a)
+YIELD "avail-refilled:"
+YIELD mp_avail()
+mp_mark()
+DECL g : int<64> = mp_alloc()
+DECL h : int<64> = mp_alloc()
+YIELD "avail-in-region:"
+YIELD mp_avail()
+mp_release()
+YIELD "avail-after-release:"
+YIELD mp_avail()
+IF mp_avail() != 4 {
+    fails = fails + 1
+}
+
+# alignment: cache-line align(64)
+YIELD "align 100->64:"
+YIELD mp_align_up(100, 64)
+YIELD "align 128->64:"
+YIELD mp_align_up(128, 64)
+IF mp_align_up(100, 64) != 128 || mp_align_up(65, 64) != 128 || mp_align_up(64, 64) != 64 {
+    fails = fails + 1
+}
+
+YIELD "failures:"
+YIELD fails
+IF fails == 0 {
+    YIELD "mempool: PASS"
+}
+ELSE {
+    YIELD "mempool: FAIL"
+}

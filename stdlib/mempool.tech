@@ -1,0 +1,88 @@
+# stdlib/mempool.tech — S4: compute-level memory model, pure .tech.
+#
+#   DECL pool behavior:  mp_create(bsize, blocks)  pre-allocated typed arena
+#   mp_alloc / mp_free                           zero-fragmentation free-list
+#   mp_mark / mp_release                         region (bulk free on exit)
+#   mp_align_up(addr, al)                        cache-line alignment helper
+#
+# Handles are block indices (int<64>); -1 = pool exhausted. Deterministic:
+# freelist is LIFO, so and only-so reuse order is stable across runs.
+#
+# Storage: one pool per instance (v1, documented); all state global
+# (machine contract: typed buffers are globals).
+
+DECL mp_bsize : int<64> = 0                    # bytes per block
+DECL mp_nblocks : int<64> = 0
+DECL mp_free_top : int<64> = 0                 # free stack pointer
+DECL mp_freelist : buf<65536, int<64>> = null  # up to 8192 block ids
+DECL mp_data : buf<16777216, int<64>> = null   # arena as int64 words
+DECL mp_nwords : int<64> = 0                   # words per block
+DECL mp_marks : buf<4096, int<64>> = null      # region mark stack 512
+DECL mp_nmarks : int<64> = 0
+DECL mp_live : int<64> = 0                     # outstanding allocs
+
+FUNC mp_create(bsize : int<64>, blocks : int<64>) : int<64> {
+    mp_bsize = bsize
+    mp_nblocks = blocks
+    mp_nwords = (bsize + 7) //// 8
+    mp_free_top = 0
+    DECL i : int<64> = 0
+    WHILE i < blocks {
+        mp_freelist[mp_free_top] = blocks - 1 - i
+        mp_free_top = mp_free_top + 1
+        i = i + 1
+    }
+    mp_nmarks = 0
+    mp_live = 0
+    RETURN 0
+}
+
+FUNC mp_alloc() : int<64> {
+    IF mp_free_top <= 0 {
+        RETURN 0 - 1
+    }
+    mp_free_top = mp_free_top - 1
+    mp_live = mp_live + 1
+    RETURN mp_freelist[mp_free_top]
+}
+
+FUNC mp_free(h : int<64>) {
+    IF h >= 0 && h < mp_nblocks {
+        mp_freelist[mp_free_top] = h
+        mp_free_top = mp_free_top + 1
+        mp_live = mp_live - 1
+    }
+}
+
+# word access: index within the block
+FUNC mp_w(h : int<64>, off : int<64>) : int<64> {
+    RETURN mp_data[h * mp_nwords + off]
+}
+FUNC mp_set(h : int<64>, off : int<64>, v : int<64>) {
+    mp_data[h * mp_nwords + off] = v
+}
+
+# region: all allocs after mp_mark are freed by mp_release
+FUNC mp_mark() {
+    mp_marks[mp_nmarks] = mp_free_top
+    mp_nmarks = mp_nmarks + 1
+    mp_marks[mp_nmarks] = mp_live
+    mp_nmarks = mp_nmarks + 1
+}
+FUNC mp_release() {
+    IF mp_nmarks >= 2 {
+        mp_nmarks = mp_nmarks - 1
+        mp_live = mp_marks[mp_nmarks]
+        mp_nmarks = mp_nmarks - 1
+        mp_free_top = mp_marks[mp_nmarks]
+    }
+}
+
+FUNC mp_avail() : int<64> {
+    RETURN mp_free_top
+}
+
+FUNC mp_align_up(addr : int<64>, al : int<64>) : int<64> {
+    DECL m : int<64> = al - 1
+    RETURN (addr + m) & (0 - 1 - m + 1 - 1)
+}
