@@ -1,0 +1,15 @@
+# tests/unvm/emit_test.tech — U1.3: UCG -> TECH source -> compiler -> CPU
+IMPORT unvm/ucg/lower.tech
+
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL x : int<64> = ucg_const(ts, 1, 2.5)
+DECL x2 : int<64> = ucg_bin(4, ts, 1, x, x)              # 6.25
+DECL h : int<64> = ucg_bin(5, ts, 1, x, ucg_const(ts, 1, 2.0))  # 1.25
+DECL y : int<64> = ucg_bin(2, ts, 1, x2, h)              # 7.5
+DECL z : int<64> = ucg_bin(6, ts, 1, y, ucg_const(ts, 1, 2.0))  # 56.25
+DECL n : int<64> = ucg_un(7, ts, 1, ucg_const(ts, 1, 0.5))
+DECL w : int<64> = ucg_bin(2, ts, 1, z, n)               # 55.75
+
+ucg_emit(w, "build/gen_emit.tech")
+YIELD ucg_micro(ucg_eval(w))         # expected micro (reference)

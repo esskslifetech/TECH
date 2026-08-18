@@ -1,0 +1,350 @@
+# ============================================================================
+# unvm/ucg/core.tech — Universal Computation Graph, Phase U1.1 / U1.2 / U7 / U8
+#
+# The UCG is the new IR: a typed, domain-annotated, provenance-tracking
+# computation DAG. Every node carries:
+#   id, operation, DomainTag, UCGType (family + dims + MLT units),
+#   inputs (edges; bridge flag for explicit cross-domain consent — U6),
+#   effects bitmask (U1: 1=io 2=mutation 4=randomness 8=time),
+#   contract bounds, cached value, static reuse profile (U2.8 PGO hook).
+#
+# Verifiable properties implemented here:
+#   U2/U6 — ucg_check(): no cross-domain or incompatible-family edge without
+#           an explicit bridge node; returns error count.
+#   U7    — all randomness flows through the seeded xorshift64 below;
+#           same seed => bit-identical values across runs and substrates.
+#   U8    — ucg_serialize/ucg_save/ucg_loadfile/ucg_digest: canonical byte
+#           serialization with sha256 provenance; round-trip is digest-equal.
+#
+# Machine contracts honored: typed buffers are global, / is float, //// is
+# floor div, no forward references (all helpers precede use).
+# ============================================================================
+
+# ---- capacities ------------------------------------------------------------
+# g_u_op/g_u_dom/... : node SoA, 512 nodes. g_u_es : edge SoA, 2048 edges.
+
+DECL g_u_op  : buf<512, int<64>> = null    # op kind (see UOP_* below)
+DECL g_u_dom : buf<512, int<64>> = null    # domain tag (builder-chosen int)
+DECL g_u_ty  : buf<512, int<64>> = null    # type tag into the type registry
+DECL g_u_eff : buf<512, int<64>> = null    # effects bitmask (U1)
+DECL g_u_aux : buf<512, int<64>> = null    # const payload: f64bits(value)
+DECL g_u_nin : buf<512, int<64>> = null    # input count
+DECL g_u_in0 : buf<512, int<64>> = null    # start index into edge SoA
+DECL g_u_es  : buf<2048, int<64>> = null   # edge source node ids
+DECL g_u_eb  : buf<2048, int<64>> = null   # edge bridge flag (U6 consent)
+DECL g_u_nn  : int<64> = 0                 # node count
+DECL g_u_ne  : int<64> = 0                 # edge count
+
+DECL g_u_val : buf<512, float<64>> = null  # cached node values
+DECL g_u_hit : buf<512, int<64>> = null    # evaluation counts (PGO hook)
+
+# ---- op kinds ---------------------------------------------------------------
+# 1 const, 2 add, 3 sub, 4 mul, 5 div, 6 pow, 7 neg, 8 sqrt, 9 sin, 10 cos,
+# 11 exp, 12 log, 13 abs, 14 min, 15 max, 16 bridge (identity, U6 consent),
+# 17 rand (U7; effects bit 4 = randomness)
+
+# ---- type registry (family, d1 dimension, M/L/T unit exponents) -------------
+DECL g_ty_fam : buf<64, int<64>> = null
+DECL g_ty_d1  : buf<64, int<64>> = null
+DECL g_ty_m   : buf<64, int<64>> = null
+DECL g_ty_l   : buf<64, int<64>> = null
+DECL g_ty_t   : buf<64, int<64>> = null
+DECL g_ty_n   : int<64> = 0
+
+FUNC ucg_reset() {
+    g_u_nn = 0
+    g_u_ne = 0
+    g_ty_n = 0
+}
+
+FUNC ucg_type_reg(fam : int<64>, d1 : int<64>, m : int<64>, l : int<64>,
+                  t : int<64>) : int<64> {
+    g_ty_fam[g_ty_n] = fam
+    g_ty_d1[g_ty_n]  = d1
+    g_ty_m[g_ty_n]   = m
+    g_ty_l[g_ty_n]   = l
+    g_ty_t[g_ty_n]   = t
+    g_ty_n = g_ty_n + 1
+    RETURN g_ty_n - 1
+}
+
+# family 1 = universal scalar: broadcasts against any family (U2 rule).
+FUNC ucg_type_compat(a : int<64>, b : int<64>) : int<64> {
+    IF a == b { RETURN 1 }
+    IF g_ty_fam[a] == 1 || g_ty_fam[b] == 1 { RETURN 1 }
+    IF g_ty_fam[a] != g_ty_fam[b] { RETURN 0 }
+    IF g_ty_d1[a] != g_ty_d1[b] { RETURN 0 }
+    IF g_ty_m[a] != g_ty_m[b] { RETURN 0 }
+    IF g_ty_l[a] != g_ty_l[b] { RETURN 0 }
+    IF g_ty_t[a] != g_ty_t[b] { RETURN 0 }
+    RETURN 1
+}
+
+# ---- numeric helpers ---------------------------------------------------------
+
+FUNC ucg_milli(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+FUNC ucg_fabs(f : float<64>) : float<64> {
+    IF f < 0.0 { RETURN 0.0 - f }
+    RETURN f
+}
+
+# ---- seeded randomness (U7) --------------------------------------------------
+DECL g_rs : int<64> = 1469598103934665603
+
+FUNC ucg_seed(s : int<64>) {
+    g_rs = (s | 1) ^ 1469598103934665603
+}
+
+FUNC ucg_random() : int<64> {
+    DECL x : int<64> = g_rs
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    g_rs = x
+    RETURN x
+}
+
+FUNC ucg_randf() : float<64> {
+    DECL r : int<64> = ucg_random() & 4503599627370495
+    RETURN (r) / (4503599627370496)
+}
+
+# ---- graph construction ------------------------------------------------------
+
+FUNC ucg_const(ty : int<64>, dom : int<64>, f : float<64>) : int<64> {
+    DECL id : int<64> = g_u_nn
+    g_u_op[id] = 1
+    g_u_dom[id] = dom
+    g_u_ty[id] = ty
+    g_u_eff[id] = 0
+    g_u_aux[id] = f64bits(f)
+    g_u_val[id] = f          # const value cached at construction
+    g_u_nin[id] = 0
+    g_u_in0[id] = g_u_ne
+    g_u_hit[id] = 0
+    g_u_nn = g_u_nn + 1
+    RETURN id
+}
+
+# shared constructor; op/ty/dom plus 0..2 inputs (pass -1 when absent)
+FUNC ucg_add(op : int<64>, ty : int<64>, dom : int<64>, a : int<64>,
+             b : int<64>, eff : int<64>) : int<64> {
+    DECL id : int<64> = g_u_nn
+    g_u_op[id] = op
+    g_u_dom[id] = dom
+    g_u_ty[id] = ty
+    g_u_eff[id] = eff
+    g_u_aux[id] = 0
+    g_u_in0[id] = g_u_ne
+    DECL n : int<64> = 0
+    IF a >= 0 {
+        g_u_es[g_u_ne] = a
+        g_u_eb[g_u_ne] = 0
+        g_u_ne = g_u_ne + 1
+        n = n + 1
+    }
+    IF b >= 0 {
+        g_u_es[g_u_ne] = b
+        g_u_eb[g_u_ne] = 0
+        g_u_ne = g_u_ne + 1
+        n = n + 1
+    }
+    g_u_nin[id] = n
+    g_u_hit[id] = 0
+    g_u_nn = g_u_nn + 1
+    RETURN id
+}
+
+FUNC ucg_un(op : int<64>, ty : int<64>, dom : int<64>, a : int<64>) : int<64> {
+    DECL e : int<64> = 0
+    IF op == 17 { e = 4 }
+    RETURN ucg_add(op, ty, dom, a, 0 - 1, e)
+}
+
+FUNC ucg_bin(op : int<64>, ty : int<64>, dom : int<64>, a : int<64>,
+             b : int<64>) : int<64> {
+    RETURN ucg_add(op, ty, dom, a, b, 0)
+}
+
+# U6: explicit cross-domain bridge — identity value, marks the consent edge.
+FUNC ucg_bridge(ty : int<64>, dom : int<64>, a : int<64>) : int<64> {
+    DECL id : int<64> = ucg_add(16, ty, dom, a, 0 - 1, 0)
+    g_u_eb[g_u_in0[id]] = 1
+    RETURN id
+}
+
+# ---- contract checking (U2: family/dim/units; U6: bridge rule) --------------
+FUNC ucg_check() : int<64> {
+    DECL errs : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        DECL j : int<64> = 0
+        WHILE j < g_u_nin[i] {
+            DECL s : int<64> = g_u_es[g_u_in0[i] + j]
+            IF ucg_type_compat(g_u_ty[i], g_u_ty[s]) != 1 {
+                errs = errs + 1
+            }
+            IF g_u_dom[s] != g_u_dom[i] && g_u_eb[g_u_in0[i] + j] != 1 {
+                errs = errs + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    RETURN errs
+}
+
+# bits->float bridge scratch (global typed buffer; byte-level load view)
+DECL g_u_cv : buf<8, int<64>> = null
+
+FUNC ucg_bits2f(x : int<64>) : float<64> {
+    g_u_cv[0] = x
+    RETURN buf_load_f(g_u_cv, 0, 8)
+}
+
+# ---- evaluation (children always have smaller ids; single forward pass) -----
+FUNC ucg_eval1(i : int<64>) : float<64> {
+    DECL op : int<64> = g_u_op[i]
+    DECL i0 : int<64> = g_u_in0[i]
+    DECL av : float<64> = 0.0
+    DECL bv : float<64> = 0.0
+    IF g_u_nin[i] >= 1 { av = g_u_val[g_u_es[i0]] }
+    IF g_u_nin[i] >= 2 { bv = g_u_val[g_u_es[i0 + 1]] }
+    IF op == 1 { RETURN g_u_val[i] }   # consts are cached at construction
+    IF op == 2 { RETURN av + bv }
+    IF op == 3 { RETURN av - bv }
+    IF op == 4 { RETURN av * bv }
+    IF op == 5 { RETURN av / bv }
+    IF op == 6 { RETURN pow(av, bv) }
+    IF op == 7 { RETURN 0.0 - av }
+    IF op == 8 { RETURN sqrt(av) }
+    IF op == 9 { RETURN sin(av) }
+    IF op == 10 { RETURN cos(av) }
+    IF op == 11 { RETURN exp(av) }
+    IF op == 12 { RETURN log(av) }
+    IF op == 13 { RETURN ucg_fabs(av) }
+    IF op == 14 { IF av < bv { RETURN av } RETURN bv }
+    IF op == 15 { IF av > bv { RETURN av } RETURN bv }
+    IF op == 16 { RETURN av }
+    IF op == 17 { RETURN ucg_randf() }
+    RETURN 0.0
+}
+
+FUNC ucg_eval(id : int<64>) : float<64> {
+    DECL i : int<64> = 0
+    WHILE i <= id {
+        g_u_val[i] = ucg_eval1(i)
+        g_u_hit[i] = g_u_hit[i] + 1
+        i = i + 1
+    }
+    RETURN g_u_val[id]
+}
+
+# U2.8 PGO integration: classify a node by its measured evaluation count.
+# 2 = hot (>= thr), 1 = warm (ran, below thr), 0 = cold (never ran).
+FUNC ucg_hot(id : int<64>, thr : int<64>) : int<64> {
+    IF g_u_hit[id] >= thr { RETURN 2 }
+    IF g_u_hit[id] > 0 { RETURN 1 }
+    RETURN 0
+}
+
+# ---- canonical serialization + provenance (U8) -------------------------------
+# Layout: pure 8-byte little-endian slots, no padding:
+#   slot0 = nn | slot1 = ne | per node 6 slots {op dom ty eff aux nin}
+#   | per edge 2 slots {es eb}. Deterministic by construction (U8).
+
+DECL g_u_sb : buf<> = strbuf("")
+
+FUNC ucg_put8(v : int<64>) {
+    # buf_store(buf, idx, stride, val): idx = len//8 = the next free slot
+    buf_store(g_u_sb, len(g_u_sb) //// 8, 8, v)
+}
+
+FUNC ucg_serialize() {
+    g_u_sb = strbuf("")
+    ucg_put8(g_u_nn)
+    ucg_put8(g_u_ne)
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        ucg_put8(g_u_op[i])
+        ucg_put8(g_u_dom[i])
+        ucg_put8(g_u_ty[i])
+        ucg_put8(g_u_eff[i])
+        ucg_put8(g_u_aux[i])
+        ucg_put8(g_u_nin[i])
+        i = i + 1
+    }
+    i = 0
+    WHILE i < g_u_ne {
+        ucg_put8(g_u_es[i])
+        ucg_put8(g_u_eb[i])
+        i = i + 1
+    }
+}
+
+DECL g_u_dig : buf<> = strbuf("")
+
+FUNC ucg_digest() {
+    ucg_serialize()
+    g_u_dig = sha256(g_u_sb)
+}
+
+# compare two 32-byte digests; 1 when identical
+FUNC ucg_dig_eq(a : buf<>, b : buf<>) : int<64> {
+    IF len(a) != 32 { RETURN 0 }
+    IF len(b) != 32 { RETURN 0 }
+    DECL i : int<64> = 0
+    WHILE i < 32 {
+        IF a[i] != b[i] { RETURN 0 }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+FUNC ucg_save(path : str<utf8>) {
+    ucg_serialize()
+    save(path, g_u_sb)
+}
+
+FUNC ucg_load(path : str<utf8>) : int<64> {
+    DECL b : buf<> = load(path)
+    IF len(b) < 16 { RETURN 0 }
+    g_u_nn = buf_load(b, 0, 8)
+    g_u_ne = buf_load(b, 1, 8)
+    DECL p : int<64> = 2
+    DECL i : int<64> = 0
+    WHILE i < g_u_nn {
+        g_u_op[i] = buf_load(b, p, 8)
+        g_u_dom[i] = buf_load(b, p + 1, 8)
+        g_u_ty[i] = buf_load(b, p + 2, 8)
+        g_u_eff[i] = buf_load(b, p + 3, 8)
+        g_u_aux[i] = buf_load(b, p + 4, 8)
+        g_u_nin[i] = buf_load(b, p + 5, 8)
+        IF g_u_op[i] == 1 { g_u_val[i] = ucg_bits2f(g_u_aux[i]) }
+        # reconstruct each node's edge-start: edges are stored contiguously
+        # in node order, so in0[i] = in0[i-1] + nin[i-1]
+        p = p + 6
+        i = i + 1
+    }
+    DECL e0 : int<64> = 0
+    i = 0
+    WHILE i < g_u_nn {
+        g_u_in0[i] = e0
+        g_u_hit[i] = 0
+        e0 = e0 + g_u_nin[i]
+        i = i + 1
+    }
+    i = 0
+    DECL j : int<64> = 0
+    WHILE j < g_u_ne {
+        g_u_es[j] = buf_load(b, p, 8)
+        g_u_eb[j] = buf_load(b, p + 1, 8)
+        p = p + 2
+        j = j + 1
+    }
+    RETURN 1
+}

@@ -1,0 +1,76 @@
+# tests/unvm/ucg_test.tech — Phase U1.1/U1.2/U7/U8 + machine verification
+IMPORT unvm/ucg/core.tech
+
+# helper: build the same E = m*c^2 graph twice (deterministic shape)
+FUNC build_demo(dom : int<64>) : int<64> {
+    DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)      # scalar
+    DECL tt : int<64> = ucg_type_reg(2, 2, 1, 1, -2)     # tensor, units J
+    DECL m : int<64> = ucg_const(ts, dom, 2.0)
+    DECL c : int<64> = ucg_const(ts, dom, 3.0)
+    DECL c2 : int<64> = ucg_bin(6, ts, dom, c, ucg_const(ts, dom, 2.0))
+    DECL e : int<64> = ucg_bin(4, tt, dom, m, c2)
+    RETURN e
+}
+
+ucg_reset()
+DECL e1 : int<64> = build_demo(1)
+YIELD ucg_milli(ucg_eval(e1))          # expect 18000
+
+# U2/U6 contract checking: clean graph => 0 errors
+YIELD ucg_check()                       # expect 0
+
+# cross-domain without bridge => exactly 1 error
+DECL ts2 : int<64> = 0                  # scalar tag from this build
+DECL phys : int<64> = 100
+DECL aid : int<64> = 200
+DECL x : int<64> = ucg_const(0, phys, 1.5)
+DECL y : int<64> = ucg_bin(2, 0, aid, x, ucg_const(0, aid, 1.0))
+YIELD ucg_check()                       # expect 1
+
+# explicit bridge fixes it (U6 consent)
+DECL b : int<64> = ucg_bridge(0, aid, x)
+DECL z : int<64> = ucg_bin(2, 0, aid, b, ucg_const(0, aid, 1.0))
+ucg_reset()
+DECL e2 : int<64> = build_demo(1)
+DECL bx : int<64> = ucg_bridge(0, 2, ucg_const(0, 1, 1.5))
+DECL bz : int<64> = ucg_bin(2, 0, 2, bx, ucg_const(0, 2, 1.0))
+YIELD ucg_check()                       # expect 0
+
+# U7: seeded randomness is reproducible bit-for-bit
+ucg_seed(42)
+DECL r1 : int<64> = ucg_random()
+ucg_seed(42)
+YIELD r1 - ucg_random()                 # expect 0
+
+# U8: serialize -> digest -> save -> reset -> load -> digest: identical
+ucg_reset()
+DECL e3 : int<64> = build_demo(3)
+ucg_digest()
+DECL d1 : buf<> = strbuf("")
+DECL i : int<64> = 0
+WHILE i < 32 {
+    DECL t : int<64> = g_u_dig[i]
+    d1[len(d1)] = t
+    i = i + 1
+}
+ucg_save("build/ucg1.bin")
+ucg_reset()
+YIELD ucg_load("build/ucg1.bin")        # expect 1
+ucg_digest()
+YIELD ucg_dig_eq(d1, g_u_dig)           # expect 1
+
+# values survive load: node 4 in the rebuilt graph is E again
+YIELD ucg_milli(ucg_eval(4))            # expect 18000
+
+# const restoration via bits-bridge after load (2.0 => 2000)
+YIELD ucg_milli(g_u_val[0])             # expect 2000
+
+# PGO hook (U2.8): 3 evaluations of the same node counted
+YIELD g_u_hit[4]                        # expect 1 (eval after load only)
+ucg_eval(4)
+ucg_eval(4)
+YIELD g_u_hit[4]                        # expect 3
+
+# U2.8 hot/warm classification against a threshold
+YIELD ucg_hot(4, 2)                     # expect 2 (hot)
+YIELD ucg_hot(4, 10)                    # expect 1 (warm)
