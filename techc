@@ -273,7 +273,70 @@ cmd_runbin() {
   "$JIT" techbin-run "$1"
 }
 
+cmd_nl() {
+  local src="" out="" dorun=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      --run) dorun=1; shift ;;
+      *) if [ -z "$src" ]; then src="$1"; else out="$1"; fi; shift ;;
+    esac
+  done
+  [ -n "$src" ] || { echo "usage: techc nl <file.txt> [-o out.tech] [--run]" >&2; exit 2; }
+  out="${out:-build/nl_out.tech}"
+  ensure_s1
+  rebuild "$CACHE/nl_parse.tbc" "nlp/nl_parse.tech" "$VM" "$S1" "nlp/nl_parse.tech" "$CACHE/nl_parse.tbc"
+  "$VM" "$CACHE/nl_parse.tbc" "$src" "$out"
+  if [ "$dorun" = "1" ]; then
+    cmd_compile "$out" -o "${out%.tech}.tbc"
+    "$VM" "${out%.tech}.tbc"
+  fi
+}
+
+cmd_link() {
+  local src="" out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) if [ -z "$src" ]; then src="$1"; else out="$1"; fi; shift ;;
+    esac
+  done
+  [ -n "$src" ] || { echo "usage: techc link <main.tech> [-o out.tech]" >&2; exit 2; }
+  out="${out:-build/linked.tech}"
+  ensure_s1
+  rebuild "$CACHE/link.tbc" "mcp/link.tech" "$VM" "$S1" "mcp/link.tech" "$CACHE/link.tbc"
+  "$VM" "$CACHE/link.tbc" "$src" "$out"
+  echo "techc: $src statically linked -> $out"
+}
+
+cmd_package() {
+  # C3/C4: self-contained binary = the C machine + embedded .tbc + trailer
+  local src="" out=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -o) out="$2"; shift 2 ;;
+      *) src="$1"; shift ;;
+    esac
+  done
+  [ -n "$src" ] || { echo "usage: techc package <src.tech> -o <binary>" >&2; exit 2; }
+  [ -n "$out" ] || { echo "usage: techc package <src.tech> -o <binary>" >&2; exit 2; }
+  ensure_s1
+  cmd_compile "$src" -o "$CACHE/pkg.tbc" >/dev/null
+  cp "$VM" "$out"
+  cat "$CACHE/pkg.tbc" >> "$out"
+  python3 - "$out" "$CACHE/pkg.tbc" <<'PY'
+import struct, sys
+tbc = open(sys.argv[2], 'rb').read()
+with open(sys.argv[1], 'ab') as f:
+    f.write(struct.pack('<Q', len(tbc)))
+    f.write(b'TECHPKG\0')
+PY
+  chmod +x "$out"
+  echo "techc: packaged $src -> $out (self-contained binary)"
+}
+
 case "${1:-}" in
+
   compile) shift; cmd_compile "$@";;
   run)     shift; cmd_run "$@";;
   native)  shift; cmd_native "$@";;
@@ -282,5 +345,8 @@ case "${1:-}" in
   improve) shift; cmd_improve "$@";;
   selfmodify) shift; cmd_selfmodify "$@";;
   selfcheck) cmd_selfcheck;;
-  *) echo "usage: techc compile <file.tech> [-o out] | run <file.tbc> [args] | improve [n] | selfcheck" >&2; exit 2;;
+  nl)      shift; cmd_nl "$@";;
+  link)    shift; cmd_link "$@";;
+  package) shift; cmd_package "$@";;
+  *) echo "usage: techc compile <f.tech> [-o out] | run <f.tbc> [args] | native <f.tech> | cross <f.tech> --arch 2|3 | nl <f.txt> [-o o.tech] [--run] | link <main.tech> [-o o.tech] | package <s.tech> -o <bin> | improve [n] | selfcheck" >&2; exit 2;;
 esac

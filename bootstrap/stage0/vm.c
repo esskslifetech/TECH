@@ -283,10 +283,33 @@ static void decode_tbc(const char *path) {
     fseek(f, 0, SEEK_END);
     dlen = ftell(f);
     fseek(f, 0, SEEK_SET);
+    /* TECHPKG self-contained binary (plan C3/C4):
+       [runtime][.tbc][tbc_len u64]["TECHPKG\0"] — if the trailer magic is
+       present, load the embedded .tbc section instead of the whole file. */
+    if (dlen >= 16) {
+        unsigned char tail[16];
+        fseek(f, -16, SEEK_END);
+        if (fread(tail, 1, 16, f) == 16 && memcmp(tail + 8, "TECHPKG\0", 8) == 0) {
+            uint64_t tn = 0;
+            for (int i = 0; i < 8; i++) tn |= ((uint64_t)tail[i]) << (8 * i);
+            if ((uint64_t)dlen >= 16 + tn) {
+                uint64_t off = (uint64_t)dlen - 16 - tn;
+                data = malloc((size_t)tn);
+                fseek(f, (long)off, SEEK_SET);
+                if (fread(data, 1, (size_t)tn, f) != tn) { fprintf(stderr, "vm: short pkg read\n"); exit(2); }
+                fclose(f);
+                dlen = (long)tn;
+                rp = 16;
+                goto sections;
+            }
+        }
+        fseek(f, 0, SEEK_SET);
+    }
     data = malloc(dlen);
     if (fread(data, 1, dlen, f) != dlen) { fprintf(stderr, "vm: short read\n"); exit(2); }
     fclose(f);
     rp = 16;  /* skip header */
+sections:
 
     /* 6 sections: meta, consts, syms, code, patterns, funcs */
     size_t sec_off[6], sec_len[6];
@@ -1439,11 +1462,32 @@ static void run(VMState *S) {
 }
 
 int main(int argc, char **argv) {
+    int selfpkg = 0;
     if (argc < 2) {
-        fprintf(stderr, "usage: vm <program.tbc> [arg0 ...]\n");
-        return 2;
+        /* TECHPKG: with no program argument, run self only if the package
+           trailer magic is present (plan C3/C4). */
+        FILE *tf = fopen(argv[0], "rb");
+        unsigned char tail[16];
+        int ispkg = 0;
+        if (tf) {
+            fseek(tf, 0, SEEK_END);
+            if (ftell(tf) >= 16) {
+                fseek(tf, -16, SEEK_END);
+                if (fread(tail, 1, 16, tf) == 16 && memcmp(tail + 8, "TECHPKG\0", 8) == 0)
+                    ispkg = 1;
+            }
+            fclose(tf);
+        }
+        if (!ispkg) {
+            fprintf(stderr, "usage: vm <program.tbc> [arg0 ...]\n");
+            return 2;
+        }
+        decode_tbc(argv[0]);
+        selfpkg = 1;
+    } else {
+        decode_tbc(argv[1]);
     }
-    decode_tbc(argv[1]);
+    (void)selfpkg;
     for (int k = 0; k < 256; k++) intr_handlers[k] = -1;   /* S2 init */
     /* top-level frame: compound-assignment temps (STL/LDL) are allocated
        as locals even at top level, so frame 0 must exist (512 slots, the
@@ -1457,7 +1501,7 @@ int main(int argc, char **argv) {
     S.output = calloc((size_t)S.outcap, sizeof(char *));
     S.tid = -1;
     S.end_ip = -1;
-    pargc = argc - 2;
+    pargc = argc - 2; if (pargc < 0) pargc = 0;
     pargv = argv + 2;
     run(&S);
     for (int i = 0; i < S.nout; i++) printf("%s\n", S.output[i]);
