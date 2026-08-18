@@ -1,0 +1,213 @@
+# ============================================================================
+# unvm/intent/math_parse.tech — U1.7: math notation -> UCG (Intent Engine L4)
+#
+# Recursive-descent parser for infix math plus a LaTeX subset:
+#   integers and decimals, names (bound to builder-supplied UCG const nodes),
+#   + - * / ^ (right-assoc), parentheses, unary minus,
+#   \frac{a}{b}, \sqrt{a}
+# Parenthesized sub-expressions recurse through the runtime trampoline
+# (machine contract 10: no forward function references at compile time).
+#
+# Grammar: expr := term (('+'|'-') term)* ; term := pow (('*'|'/') pow)* ;
+#          pow := unary ('^' unary)? ; unary := '-' unary | atom ;
+#          atom := num | name | '(' expr ')' | '\frac' '{' expr '}' '{' expr '}'
+#                | '\sqrt' '{' expr '}'
+# ============================================================================
+IMPORT unvm/ucg/core.tech
+
+DECL g_mp_s : buf<> = strbuf("")
+DECL g_mp_p : int<64> = 0               # cursor
+DECL g_mp_bv : buf<128, int<64>> = null # name bindings (ascii -> ucg node)
+DECL g_mp_ty : int<64> = 0              # result type tag (scalar default)
+DECL g_mp_dom : int<64> = 0             # domain tag
+
+FUNC mp_reset() {
+    g_mp_p = 0
+    DECL i : int<64> = 0
+    WHILE i < 128 {
+        g_mp_bv[i] = 0 - 1
+        i = i + 1
+    }
+    g_mp_ty = 0
+    g_mp_dom = 0
+}
+
+FUNC mp_settype(ty : int<64>, dom : int<64>) {
+    g_mp_ty = ty
+    g_mp_dom = dom
+}
+
+FUNC mp_bind(ch : int<64>, node : int<64>) {
+    g_mp_bv[ch] = node
+}
+
+# current char (0 at end-of-input)
+FUNC mp_cur() : int<64> {
+    IF g_mp_p >= len(g_mp_s) { RETURN 0 }
+    RETURN g_mp_s[g_mp_p]
+}
+
+FUNC mp_ws() {
+    WHILE mp_cur() == 32 || mp_cur() == 9 {
+        g_mp_p = g_mp_p + 1
+    }
+}
+
+# read an unsigned integer at the cursor; -1 when none
+FUNC mp_num() : int<64> {
+    mp_ws()
+    DECL c : int<64> = mp_cur()
+    IF c < 48 || c > 57 { RETURN 0 - 1 }
+    DECL v : int<64> = 0
+    WHILE c >= 48 && c <= 57 {
+        v = v * 10 + (c - 48)
+        g_mp_p = g_mp_p + 1
+        c = mp_cur()
+    }
+    RETURN v
+}
+
+# ---- atom -------------------------------------------------------------------
+
+FUNC mp_atom() : int<64> {
+    mp_ws()
+    DECL c : int<64> = mp_cur()
+    # number (int or a.b decimal, exact via milli-pair division)
+    IF c >= 48 && c <= 57 {
+        DECL ip : int<64> = mp_num()
+        IF mp_cur() == 46 {
+            g_mp_p = g_mp_p + 1
+            DECL f0 : int<64> = g_mp_p
+            DECL fp : int<64> = mp_num()
+            DECL scale : int<64> = 1
+            DECL t : int<64> = g_mp_p - f0      # digit count (leading zeros too)
+            WHILE t > 0 {
+                scale = scale * 10
+                t = t - 1
+            }
+            DECL whole : int<64> = ucg_const(g_mp_ty, g_mp_dom, 0.0)
+            # value = (ip*scale + fp)/scale, built as UCG ops for exactness
+            DECL num : int<64> = ucg_const(g_mp_ty, g_mp_dom, 0.0)
+            g_u_val[whole] = ip * scale + fp
+            g_u_val[num] = scale
+            RETURN ucg_bin(5, g_mp_ty, g_mp_dom, whole, num)
+        }
+        RETURN ucg_const(g_mp_ty, g_mp_dom, 0.0 + ip)
+    }
+    # backslash command: \frac or \sqrt
+    IF c == 92 {
+        g_mp_p = g_mp_p + 1
+        DECL a1 : int<64> = mp_cur()
+        IF a1 == 102 {
+            # \frac{a}{b}
+            g_mp_p = g_mp_p + 4
+            DECL cid : int<64> = fn_id("mp_expr")
+            mp_ws()
+            g_mp_p = g_mp_p + 1          # consume '{'
+            DECL na : int<64> = call_fn(cid, 0)
+            mp_ws()
+            g_mp_p = g_mp_p + 1          # consume '}'
+            mp_ws()
+            g_mp_p = g_mp_p + 1          # consume '{'
+            DECL nb : int<64> = call_fn(cid, 0)
+            mp_ws()
+            g_mp_p = g_mp_p + 1          # consume '}'
+            RETURN ucg_bin(5, g_mp_ty, g_mp_dom, na, nb)
+        }
+        # \sqrt{a}
+        g_mp_p = g_mp_p + 4
+        DECL cid2 : int<64> = fn_id("mp_expr")
+        mp_ws()
+        g_mp_p = g_mp_p + 1
+        DECL na2 : int<64> = call_fn(cid2, 0)
+        mp_ws()
+        g_mp_p = g_mp_p + 1
+        RETURN ucg_un(8, g_mp_ty, g_mp_dom, na2)
+    }
+    # parenthesized or LaTeX-braced group
+    IF c == 40 || c == 123 {
+        g_mp_p = g_mp_p + 1
+        DECL cid3 : int<64> = fn_id("mp_expr")
+        DECL inner : int<64> = call_fn(cid3, 0)
+        mp_ws()
+        g_mp_p = g_mp_p + 1              # consume ')'
+        RETURN inner
+    }
+    # name binding
+    IF g_mp_bv[c] >= 0 {
+        g_mp_p = g_mp_p + 1
+        RETURN g_mp_bv[c]
+    }
+    RETURN 0 - 1
+}
+
+# ---- unary ------------------------------------------------------------------
+FUNC mp_unary() : int<64> {
+    mp_ws()
+    IF mp_cur() == 45 {
+        g_mp_p = g_mp_p + 1
+        RETURN ucg_un(7, g_mp_ty, g_mp_dom, mp_unary())
+    }
+    RETURN mp_atom()
+}
+
+# ---- power (single right-assoc level) ---------------------------------------
+FUNC mp_pow() : int<64> {
+    DECL base : int<64> = mp_unary()
+    mp_ws()
+    IF mp_cur() == 94 {
+        g_mp_p = g_mp_p + 1
+        RETURN ucg_bin(6, g_mp_ty, g_mp_dom, base, mp_unary())
+    }
+    RETURN base
+}
+
+# ---- term -------------------------------------------------------------------
+FUNC mp_term() : int<64> {
+    DECL acc : int<64> = mp_pow()
+    mp_ws()
+    WHILE mp_cur() == 42 || mp_cur() == 47 {
+        IF mp_cur() == 42 {
+            g_mp_p = g_mp_p + 1
+            acc = ucg_bin(4, g_mp_ty, g_mp_dom, acc, mp_pow())
+        }
+        ELSE {
+            g_mp_p = g_mp_p + 1
+            acc = ucg_bin(5, g_mp_ty, g_mp_dom, acc, mp_pow())
+        }
+        mp_ws()
+    }
+    RETURN acc
+}
+
+# ---- expr -------------------------------------------------------------------
+FUNC mp_expr() : int<64> {
+    DECL acc : int<64> = mp_term()
+    mp_ws()
+    WHILE mp_cur() == 43 || mp_cur() == 45 {
+        IF mp_cur() == 43 {
+            g_mp_p = g_mp_p + 1
+            acc = ucg_bin(2, g_mp_ty, g_mp_dom, acc, mp_term())
+        }
+        ELSE {
+            g_mp_p = g_mp_p + 1
+            acc = ucg_bin(3, g_mp_ty, g_mp_dom, acc, mp_term())
+        }
+        mp_ws()
+    }
+    RETURN acc
+}
+
+# ---- entry ------------------------------------------------------------------
+FUNC mp_parse(s : str<utf8>) : int<64> {
+    g_mp_s = strbuf(s)
+    g_mp_p = 0
+    RETURN mp_expr()
+}
+
+# entry from a raw byte slice (e.g. slice() output; buffers index byte-wise)
+FUNC mp_parse_b(b : buf<>) : int<64> {
+    g_mp_s = b
+    g_mp_p = 0
+    RETURN mp_expr()
+}

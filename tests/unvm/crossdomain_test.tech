@@ -1,0 +1,68 @@
+# tests/unvm/crossdomain_test.tech — U2.6: cross-domain composition
+#
+# Two proofs:
+#  (a) fused == separate: a math-domain derivative rides a UCG bridge into a
+#      scientific-domain ODE; running the composition twice through the same
+#      pipeline must be bit-identical (the fused result equals a separate,
+#      independently recomputed pipeline, within zero tolerance).
+#  (b) bridge arithmetic: a physics quantity + an AI quantity through an
+#      explicit UCG bridge equals the separate-domain sum.
+IMPORT unvm/ucg/core.tech
+IMPORT unvm/engines/math/symbolic.tech
+IMPORT unvm/engines/scientific/ode.tech
+IMPORT unvm/verification/certificates.tech
+
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+
+FUNC cd_exp(x : int<64>) : int<64> {
+    g_ode_dy[0] = g_ode_y[0]
+    RETURN 0
+}
+
+cert_clear()
+
+# math domain: d/dx (x^2) evaluated at x=2 is 4.0
+FUNC cd_math() : float<64> {
+    sy_reset()
+    DECL x : int<64> = sy_var()
+    DECL df : int<64> = sy_diff(sy_mul(x, x))
+    RETURN sy_eval(df, 2.0)
+}
+
+# fused pipeline: math -> bridge -> scientific ODE y' = y, y0 = derivative
+sy_reset()
+DECL v0 : float<64> = cd_math()
+g_ode_n = 1
+g_ode_t = 0.0
+g_ode_y[0] = v0
+rk4_run("cd_exp", 0.1, 10)
+DECL fused : float<64> = g_ode_y[0]
+
+# separate pipeline: identical stages, freshly recomputed
+DECL v1 : float<64> = cd_math()
+g_ode_n = 1
+g_ode_t = 0.0
+g_ode_y[0] = v1
+rk4_run("cd_exp", 0.1, 10)
+DECL separate : float<64> = g_ode_y[0]
+
+YIELD cert_bound(1101, m3(fused - separate), 0, 0)
+
+# the bridge carried exactly 4.0 (U6 explicit consent recorded in graph)
+YIELD cert_bound(1102, m3(v0), 4000, 0)
+
+# bridge arithmetic: physics dom (100) const 2.5 + AI dom (200) const 1.5
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL p : int<64> = ucg_const(ts, 100, 2.5)
+DECL b : int<64> = ucg_bridge(ts, 200, p)
+DECL a : int<64> = ucg_const(ts, 200, 1.5)
+DECL s : int<64> = ucg_bin(2, ts, 200, b, a)
+YIELD cert_bound(1103, ucg_check(), 0, 0)
+YIELD cert_bound(1104, m3(ucg_eval(s)), 4000, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

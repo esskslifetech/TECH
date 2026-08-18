@@ -1,0 +1,117 @@
+# ============================================================================
+# unvm/intent/thought_patterns.tech — U4.5: thought-pattern intent mapper
+#
+# High-level computational intents -> solver-template UCG subgraphs:
+#   "sweep x from A to B compute <expr>"   -> per-value UCG eval loop
+#   "evaluate <expr> for x = A"            -> single eval
+#   "sum x from A to B of <expr>"          -> reduction
+# Phrases are exact and lowercase (the v1 intent grammar; the conversational
+# form is documented in docs/UNVM.md). Numbers in patterns are integers.
+# ============================================================================
+IMPORT unvm/intent/math_parse.tech
+
+DECL g_tp_res : buf<64, float<64>> = null
+DECL g_tp_n   : int<64> = 0
+
+# find the start offset of a keyword in the phrase buffer (-1 = absent)
+DECL g_tp_s : buf<> = strbuf("")
+
+FUNC tp_find(k : str<utf8>, from : int<64>) : int<64> {
+    DECL kb : buf<> = strbuf(k)
+    DECL i : int<64> = from
+    WHILE i + len(kb) <= len(g_tp_s) {
+        DECL j : int<64> = 0
+        DECL ok : int<64> = 1
+        WHILE j < len(kb) {
+            IF g_tp_s[i + j] != kb[j] { ok = 0 }
+            j = j + 1
+        }
+        IF ok == 1 { RETURN i }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+# read the int at offset, advancing a position accumulator
+DECL g_tp_q : int<64> = 0
+
+FUNC tp_int() : int<64> {
+    DECL v : int<64> = 0
+    WHILE g_tp_s[g_tp_q] >= 48 && g_tp_s[g_tp_q] <= 57 {
+        v = v * 10 + (g_tp_s[g_tp_q] - 48)
+        g_tp_q = g_tp_q + 1
+    }
+    RETURN v
+}
+
+# bind x and run the sweep form; results in g_tp_res, count returned
+FUNC tp_sweep(phrase : str<utf8>) : int<64> {
+    g_tp_s = strbuf(phrase)
+    g_tp_n = 0
+    DECL p1 : int<64> = tp_find("from", 0)
+    DECL p2 : int<64> = tp_find("to", p1)
+    DECL p3 : int<64> = tp_find("compute", p2)
+    g_tp_q = p1 + 4
+    WHILE g_tp_s[g_tp_q] == 32 { g_tp_q = g_tp_q + 1 }
+    DECL a : int<64> = tp_int()
+    g_tp_q = p2 + 2
+    WHILE g_tp_s[g_tp_q] == 32 { g_tp_q = g_tp_q + 1 }
+    DECL b : int<64> = tp_int()
+    DECL v : int<64> = a
+    WHILE v <= b {
+        ucg_reset()
+        mp_reset()
+        DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+        mp_settype(ts, 0)
+        mp_bind(120, ucg_const(ts, 0, 0.0 + v))     # 'x'
+        DECL e : int<64> = mp_parse_b(slice(phrase, p3 + 8, len(g_tp_s) - (p3 + 8)))
+        g_tp_res[g_tp_n] = ucg_eval(e)
+        g_tp_n = g_tp_n + 1
+        v = v + 1
+    }
+    RETURN g_tp_n
+}
+
+# "evaluate <expr> for x = A": expr between 'evaluate' and 'for'
+FUNC tp_evaluate(phrase : str<utf8>) : float<64> {
+    g_tp_s = strbuf(phrase)
+    DECL p1 : int<64> = 9          # after "evaluate "
+    DECL p2 : int<64> = tp_find(" for ", p1)
+    DECL p3 : int<64> = tp_find(" = ", p2)
+    g_tp_q = p3 + 3
+    DECL a : int<64> = tp_int()
+    ucg_reset()
+    mp_reset()
+    DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+    mp_settype(ts, 0)
+    mp_bind(120, ucg_const(ts, 0, 0.0 + a))
+    DECL e : int<64> = mp_parse_b(slice(phrase, p1, p2 - p1))
+    RETURN ucg_eval(e)
+}
+
+# "sum x from A to B of <expr>"
+FUNC tp_sum(phrase : str<utf8>) : float<64> {
+    g_tp_s = strbuf(phrase)
+    DECL p1 : int<64> = tp_find("from", 0)
+    DECL p2 : int<64> = tp_find("to", p1)
+    DECL p3 : int<64> = tp_find("of", p2)
+    g_tp_q = p1 + 4
+    WHILE g_tp_s[g_tp_q] == 32 { g_tp_q = g_tp_q + 1 }
+    DECL a : int<64> = tp_int()
+    g_tp_q = p2 + 2
+    WHILE g_tp_s[g_tp_q] == 32 { g_tp_q = g_tp_q + 1 }
+    DECL b : int<64> = tp_int()
+    DECL total : float<64> = 0.0
+    DECL v : int<64> = a
+    WHILE v <= b {
+        ucg_reset()
+        mp_reset()
+        DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+        mp_settype(ts, 0)
+        mp_bind(120, ucg_const(ts, 0, 0.0 + v))
+        DECL e : int<64> = mp_parse_b(slice(phrase, p3 + 3, len(g_tp_s) - (p3 + 3)))
+        total = total + ucg_eval(e)
+        v = v + 1
+    }
+    RETURN total
+}
