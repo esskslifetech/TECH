@@ -134,3 +134,22 @@ Run `make test` to verify:
 - [LANGUAGE.md](docs/LANGUAGE.md) — Language specification
 - [FORMATS.md](docs/FORMATS.md) — Bytecode and binary formats
 - [PIPELINE.md](docs/PIPELINE.md) — Compiler pipeline details
+
+## The Evolution Platform (executed 2026-08)
+
+The full Evolution Plan is implemented in pure `.tech` on top of this
+toolchain. See **docs/EVOLUTION.md** for the phase-by-phase matrix and
+**docs/BOOTSTRAP_EVOLUTION.md** for the Phase C bootstrap record.
+
+```
+make test-all        # every suite: MCP, NL, parallel, mempool, GPU,
+                     # distributed, linker, FS, kernel, bootstrap
+```
+
+| Plane | Entry points |
+|-------|--------------|
+| Super MCP (passes, patterns, PGO, LZSS) | `mcp/`, `stdlib/patterns.tech`, `stdlib/pgo.tech`, `stdlib/compress.tech` |
+| Natural language | `./techc nl program.txt --run` |
+| Eliminating C | `./techc package src.tech -o app` (self-contained binary), `./techc link` |
+| Super computation | `stdlib/scheduler.tech`, `mempool`, `gpu`, `numa`, `distributed` |
+| Kernel | `make kernel-test` boots the modular TECH OS kernel |
