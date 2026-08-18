@@ -1,0 +1,149 @@
+# stdlib/compress.tech — LZSS compression (byte-oriented), pure .tech.
+#
+# Used by the Super MCP Pass 5 (metadata compression) and available to any
+# TECH program. Container layout:
+#
+#   [0..7]   original length, little-endian int64
+#   [8..]    token stream: flag bytes (8 tokens per flag, bit i = token i,
+#            LSB first; bit=1 -> match, bit=0 -> literal)
+#   literal: 1 byte
+#   match:   2 bytes  b0 = off & 255
+#                     b1 = ((off >> 8) & 15) | ((m_len - 3) << 4)
+#            window 4096, m_len 3..18
+#
+# Self-contained (IMPORT is single-level): no dependencies.
+# Contract: all lengths are int<64>; buffers are byte-addressed buf<>.
+
+# ---------------------------------------------------------------------------
+# lzss_compress(in, out) -> compressed length (bytes appended to `out`)
+# `out` may be non-empty; compressed stream starts at len(out) on entry.
+# ---------------------------------------------------------------------------
+FUNC lzss_compress(inp : buf<>, out : buf<>) : int<64> {
+    DECL n : int<64> = len(inp)
+    DECL base : int<64> = len(out)
+    # reserve 8 header bytes
+    DECL h : int<64> = 0
+    WHILE h < 8 {
+        out[base + h] = 0
+        h = h + 1
+    }
+    DECL op : int<64> = base + 8        # write position
+    DECL ip : int<64> = 0               # read position
+
+    WHILE ip < n {
+        DECL flag_pos : int<64> = op
+        out[op] = 0
+        op = op + 1
+        DECL flags : int<64> = 0
+        DECL bit : int<64> = 0
+        WHILE bit < 8 && ip < n {
+            # greedy longest match in the 4096-byte window behind ip
+            DECL best_len : int<64> = 0
+            DECL best_off : int<64> = 0
+            DECL lo : int<64> = ip - 4096
+            IF lo < 0 {
+                lo = 0
+            }
+            DECL j : int<64> = lo
+            WHILE j < ip {
+                IF inp[j] == inp[ip] {
+                    DECL l : int<64> = 1
+                    DECL cont : int<64> = 1
+                    WHILE cont == 1 {
+                        IF l >= 18 || ip + l >= n {
+                            cont = 0
+                        }
+                        ELSE {
+                            IF inp[j + l] == inp[ip + l] {
+                                l = l + 1
+                            }
+                            ELSE {
+                                cont = 0
+                            }
+                        }
+                    }
+                    IF l > best_len {
+                        best_len = l
+                        best_off = ip - j
+                    }
+                    IF best_len >= 18 {
+                        j = ip           # cannot improve; exit scan
+                    }
+                }
+                j = j + 1
+            }
+            IF best_len >= 3 {
+                flags = flags | (1 << bit)
+                out[op] = best_off & 255
+                out[op + 1] = ((best_off >> 8) & 15) | ((best_len - 3) << 4)
+                op = op + 2
+                ip = ip + best_len
+            }
+            ELSE {
+                out[op] = inp[ip]
+                op = op + 1
+                ip = ip + 1
+            }
+            bit = bit + 1
+        }
+        out[flag_pos] = flags
+    }
+
+    # header: original length, little-endian
+    DECL v : int<64> = n
+    DECL k : int<64> = 0
+    WHILE k < 8 {
+        out[base + k] = v & 255
+        v = v >> 8
+        k = k + 1
+    }
+    RETURN op - base
+}
+
+# ---------------------------------------------------------------------------
+# lzss_decompress(inp, off, out) -> decompressed length (bytes appended)
+# Reads the container starting at inp[off].
+# ---------------------------------------------------------------------------
+FUNC lzss_decompress(inp : buf<>, off : int<64>, out : buf<>) : int<64> {
+    DECL n : int<64> = 0
+    DECL k : int<64> = 0
+    WHILE k < 8 {
+        n = n | (inp[off + k] << (k * 8))
+        k = k + 1
+    }
+    DECL ip : int<64> = off + 8
+    DECL base : int<64> = len(out)
+    DECL produced : int<64> = 0
+    WHILE produced < n {
+        DECL flags : int<64> = inp[ip]
+        ip = ip + 1
+        DECL bit : int<64> = 0
+        DECL done : int<64> = 0
+        WHILE bit < 8 && done == 0 {
+            IF produced >= n {
+                done = 1
+            }
+            ELSE {
+                IF (flags >> bit) & 1 == 1 {
+                    DECL moff : int<64> = inp[ip] | ((inp[ip + 1] & 15) << 8)
+                    DECL mlen : int<64> = (inp[ip + 1] >> 4) + 3
+                    ip = ip + 2
+                    DECL src : int<64> = base + produced - moff
+                    DECL t : int<64> = 0
+                    WHILE t < mlen {
+                        out[base + produced] = out[src + t]
+                        produced = produced + 1
+                        t = t + 1
+                    }
+                }
+                ELSE {
+                    out[base + produced] = inp[ip]
+                    produced = produced + 1
+                    ip = ip + 1
+                }
+                bit = bit + 1
+            }
+        }
+    }
+    RETURN n
+}

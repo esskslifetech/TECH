@@ -1,0 +1,75 @@
+# tests/compress_test.tech — M1 Pass 5 verification: LZSS round-trip.
+IMPORT stdlib/compress
+
+DECL fails : int<64> = 0
+
+# payload: repetitive text + binary-ish section (~5 KiB), built programmatically
+DECL src : buf<> = strbuf("")
+DECL words : buf<> = strbuf("the quick brown fox jumps over the lazy dog. ")
+DECL i : int<64> = 0
+WHILE i < 100 {
+    DECL w : int<64> = 0
+    WHILE w < len(words) {
+        src[len(src)] = words[w]
+        w = w + 1
+    }
+    src[len(src)] = 48 + (i % 10)
+    src[len(src)] = 10
+    i = i + 1
+}
+# binary section: 0..255 repeating
+DECL b : int<64> = 0
+WHILE b < 512 {
+    src[len(src)] = b % 256
+    b = b + 1
+}
+
+DECL comp : buf<> = strbuf("")
+DECL clen : int<64> = lzss_compress(src, comp)
+YIELD "original-bytes:"
+YIELD len(src)
+YIELD "compressed-bytes:"
+YIELD clen
+
+DECL decomp : buf<> = strbuf("")
+DECL dlen : int<64> = lzss_decompress(comp, 0, decomp)
+YIELD "decompressed-bytes:"
+YIELD dlen
+
+IF dlen != len(src) {
+    fails = fails + 1
+}
+DECL eq : int<64> = 0
+DECL cont : int<64> = 1
+WHILE eq < len(src) && cont == 1 {
+    IF src[eq] != decomp[eq] {
+        fails = fails + 1
+        cont = 0
+    }
+    eq = eq + 1
+}
+
+# second round-trip: decompress at a nonzero output offset (container embed)
+DECL pad : buf<> = strbuf("PPPP")
+DECL dlen2 : int<64> = lzss_decompress(comp, 0, pad)
+IF dlen2 != len(src) {
+    fails = fails + 1
+}
+DECL q : int<64> = 0
+DECL cont2 : int<64> = 1
+WHILE q < len(src) && cont2 == 1 {
+    IF pad[4 + q] != src[q] {
+        fails = fails + 1
+        cont2 = 0
+    }
+    q = q + 1
+}
+
+YIELD "failures:"
+YIELD fails
+IF fails == 0 {
+    YIELD "compress: PASS"
+}
+ELSE {
+    YIELD "compress: FAIL"
+}

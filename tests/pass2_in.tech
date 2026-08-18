@@ -1,0 +1,22 @@
+# tests/pass2_in.tech — fixture for Pass 2 (pattern analysis).
+# One unannotated matmul-shaped FLOW and one unannotated convolution-
+# shaped FILTER; pass2 must annotate both.
+
+DECL N : int<64> = 8
+DECL A : buf<512, int<64>> = null
+DECL B : buf<512, int<64>> = null
+DECL C : buf<512, int<64>> = null
+
+FLOW mm ...[0..N, 0..N, 0..N] {
+    C[$i * N + $j] += A[$i * N + $k] * B[$k * N + $j]
+}
+
+DECL IMG : buf<256, int<64>> = null
+DECL OUT : buf<256, int<64>> = null
+DECL K : buf<32, int<64>> = null
+
+FILTER conv ...[-1..2, -1..2] {
+    OUT[$i] += IMG[$i + $fi] * K[$fi + 1]
+}
+
+YIELD 0

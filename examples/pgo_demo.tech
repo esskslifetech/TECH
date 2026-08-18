@@ -1,0 +1,34 @@
+# examples/pgo_demo.tech — M3: instrumented program producing a .tpgo profile.
+# Loop 1 (hot): 100000 hits. Loop 2 (warm): 5000. Loop 3 (cold): 10.
+IMPORT stdlib/pgo
+
+DECL N1 : int<64> = 100000
+DECL N2 : int<64> = 5000
+DECL N3 : int<64> = 10
+
+DECL acc : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < N1 {
+    pgo_hit(1)
+    acc = acc + i
+    i = i + 1
+}
+DECL j : int<64> = 0
+WHILE j < N2 {
+    pgo_hit(2)
+    acc = acc + j
+    j = j + 1
+}
+DECL k : int<64> = 0
+WHILE k < N3 {
+    pgo_hit(3)
+    acc = acc + k
+    k = k + 1
+}
+
+pgo_flush(strbuf("build/profile.tpgo"))
+YIELD "total-hits:"
+YIELD pgo_total()
+YIELD "slots-used:"
+YIELD pgo_slots()
+YIELD acc

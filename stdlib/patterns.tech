@@ -1,0 +1,206 @@
+# stdlib/patterns.tech — M2: extensible pattern registry, pure .tech.
+#
+# The Super MCP Pass 2 loads this registry and matches FLOW/FILTER shapes
+# against it. New patterns are registered by data or by pattern_load(path)
+# (registry file lines: "name|shape|opskind|coef"); no compiler rebuild.
+#
+# Built-in opskind encodings (semantic op-count formulas):
+#   1  matmul          c * N^3            (default coef 5)
+#   2  convolution     c * OH*OW*K^2      (default coef 2)
+#   3  fft_radix2      c * N*log2(N)      (default coef 5)
+#   4  bfs_traverse    c * (V + E)        (default coef 1)
+#   user-defined kinds start at 1000 (coef = per-element cost)
+#
+# Internals: names/shapes packed into byte bufs with int offset tables.
+# Self-contained: no IMPORT.
+
+DECL pat_names : buf<> = strbuf("")          # packed name bytes
+DECL pat_noff : buf<1024, int<64>> = null    # offset of name i
+DECL pat_nlen : buf<1024, int<64>> = null    # length of name i
+DECL pat_shape : buf<1024, int<64>> = null   # shape id (string table idx)
+DECL pat_ops : buf<1024, int<64>> = null     # opskind
+DECL pat_coef : buf<1024, int<64>> = null    # coefficient
+DECL pat_shapes : buf<> = strbuf("")         # packed shape-name bytes
+DECL pat_soff : buf<256, int<64>> = null
+DECL pat_slen : buf<256, int<64>> = null
+DECL pat_n : int<64> = 0
+DECL pat_ns : int<64> = 0
+
+FUNC pat_beq(packed : buf<>, off : int<64>, ln : int<64>, s : buf<>) : int<64> {
+    IF ln != len(s) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < ln {
+        IF packed[off + i] != s[i] {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# register a shape name, returns shape id
+FUNC pattern_shape_id(shape : buf<>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < pat_ns {
+        IF pat_beq(pat_shapes, pat_soff[i], pat_slen[i], shape) == 1 {
+            RETURN i
+        }
+        i = i + 1
+    }
+    pat_soff[pat_ns] = len(pat_shapes)
+    pat_slen[pat_ns] = len(shape)
+    DECL j : int<64> = 0
+    WHILE j < len(shape) {
+        pat_shapes[len(pat_shapes)] = shape[j]
+        j = j + 1
+    }
+    pat_ns = pat_ns + 1
+    RETURN pat_ns - 1
+}
+
+# pattern_register(name, shape, opskind, coef) -> pattern index
+FUNC pattern_register(name : buf<>, shape : buf<>, opskind : int<64>, coef : int<64>) : int<64> {
+    pat_noff[pat_n] = len(pat_names)
+    pat_nlen[pat_n] = len(name)
+    DECL j : int<64> = 0
+    WHILE j < len(name) {
+        pat_names[len(pat_names)] = name[j]
+        j = j + 1
+    }
+    pat_shape[pat_n] = pattern_shape_id(shape)
+    pat_ops[pat_n] = opskind
+    pat_coef[pat_n] = coef
+    pat_n = pat_n + 1
+    RETURN pat_n - 1
+}
+
+FUNC pattern_count() : int<64> {
+    RETURN pat_n
+}
+
+# pattern_find(name) -> index or -1
+FUNC pattern_find(name : buf<>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < pat_n {
+        IF pat_beq(pat_names, pat_noff[i], pat_nlen[i], name) == 1 {
+            RETURN i
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+# accessors (name/shape bytes copied into a fresh buf)
+FUNC pattern_name(idx : int<64>, out : buf<>) : int<64> {
+    DECL ln : int<64> = pat_nlen[idx]
+    DECL j : int<64> = 0
+    WHILE j < ln {
+        out[j] = pat_names[pat_noff[idx] + j]
+        j = j + 1
+    }
+    RETURN ln
+}
+
+FUNC pattern_shape_name(idx : int<64>, out : buf<>) : int<64> {
+    DECL sid : int<64> = pat_shape[idx]
+    DECL ln : int<64> = pat_slen[sid]
+    DECL j : int<64> = 0
+    WHILE j < ln {
+        out[j] = pat_shapes[pat_soff[sid] + j]
+        j = j + 1
+    }
+    RETURN ln
+}
+
+FUNC pattern_ops(idx : int<64>) : int<64> {
+    RETURN pat_ops[idx]
+}
+
+FUNC pattern_coef(idx : int<64>) : int<64> {
+    RETURN pat_coef[idx]
+}
+
+# semantic op-count estimate for kind/coef at size n
+FUNC pattern_estimate(opskind : int<64>, coef : int<64>, n : int<64>) : int<64> {
+    IF opskind == 1 {
+        RETURN coef * n * n * n
+    }
+    IF opskind == 2 {
+        RETURN coef * n * n
+    }
+    IF opskind == 3 {
+        DECL lg : int<64> = 0
+        DECL m : int<64> = n
+        WHILE m > 1 {
+            m = m >> 1
+            lg = lg + 1
+        }
+        RETURN coef * n * lg
+    }
+    IF opskind == 4 {
+        RETURN coef * n
+    }
+    RETURN coef * n * n
+}
+
+# pattern_load(path): registry file, lines "name|shape|opskind|coef"
+# -> number of patterns loaded (0 if unreadable)
+FUNC pattern_load(path : buf<>) : int<64> {
+    DECL data : buf<> = load(path)
+    IF data == null {
+        RETURN 0
+    }
+    DECL loaded : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < len(data) {
+        DECL ls : int<64> = i
+        WHILE i < len(data) && data[i] != 10 {
+            i = i + 1
+        }
+        IF i > ls {
+            # split on '|'
+            DECL f1 : buf<> = strbuf("")
+            DECL f2 : buf<> = strbuf("")
+            DECL num1 : int<64> = 0
+            DECL num2 : int<64> = 0
+            DECL fld : int<64> = 1
+            DECL j : int<64> = ls
+            WHILE j < i {
+                DECL c : int<64> = data[j]
+                IF c == 124 {
+                    fld = fld + 1
+                }
+                ELSE {
+                    IF fld == 1 {
+                        f1[len(f1)] = c
+                    }
+                    IF fld == 2 {
+                        f2[len(f2)] = c
+                    }
+                    IF fld == 3 {
+                        num1 = num1 * 10 + (c - 48)
+                    }
+                    IF fld == 4 {
+                        num2 = num2 * 10 + (c - 48)
+                    }
+                }
+                j = j + 1
+            }
+            IF len(f1) > 0 && len(f2) > 0 {
+                pattern_register(f1, f2, num1, num2)
+                loaded = loaded + 1
+            }
+        }
+        i = i + 1
+    }
+    RETURN loaded
+}
+
+# ---- built-in registry (pure .tech data; extend by adding lines) ----
+DECL pat_bi : int<64> = 0
+pat_bi = pattern_register(strbuf("matmul"), strbuf("dense_3d_mac"), 1, 5)
+pat_bi = pattern_register(strbuf("convolution"), strbuf("stencil_mac"), 2, 2)
+pat_bi = pattern_register(strbuf("spectral_fft"), strbuf("fft_radix2"), 3, 5)
+pat_bi = pattern_register(strbuf("graph_bfs"), strbuf("adjacency_traverse"), 4, 1)

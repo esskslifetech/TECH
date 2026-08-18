@@ -1,0 +1,631 @@
+# mcp/pass3_optimize.tech — Super MCP Pass 3: constant folding & propagation.
+#
+# Usage: pass3_optimize <input.tech> <output.tech>
+#
+# Folds lines of the form
+#     DECL <id> : int<64> = <pure integer expression>     [# comment]
+# into literal RHSs, and propagates folded values into later DECL RHSs.
+# Operators folded: + - * % ** << >> & | ^ ~ ( )
+#
+# Conservative bails (line copied verbatim, binding NOT recorded):
+#   - any '/' (TECH integer division yields float; folding must not
+#     change observable type), strings, '$', '@', calls, indexing
+#   - unknown identifier, remainder by zero
+#   - re-DECL of a folded name with a non-foldable RHS (poisons env)
+#
+# DCE is delegated to the compiler's own @elim. Semantics-preserving.
+#
+# NOTE: single-pass compiler — the evaluator's grammar cycle
+# (atom -> expr, pow -> unary) is broken with call_fn(fn_id(...))
+# trampolines, the language's dynamic-dispatch builtin.
+
+# ---------------- constant environment ----------------
+DECL p3_src : buf<> = null
+DECL p3_names : buf<> = strbuf("")
+DECL p3_noff : buf<4096, int<64>> = null
+DECL p3_nlen : buf<4096, int<64>> = null
+DECL p3_val : buf<4096, int<64>> = null
+DECL p3_dead : buf<4096, int<64>> = null
+DECL p3_cnt : int<64> = 0
+
+# current ident region in p3_src
+DECL p3_ids : int<64> = 0
+DECL p3_idl : int<64> = 0
+# name of the DECL currently being folded (evaluator clobbers p3_ids)
+DECL p3_dns : int<64> = 0
+DECL p3_dnl : int<64> = 0
+
+FUNC p3_env_at(do_dead : int<64>) : int<64> {   # -> live/dead-aware index or -1
+    DECL i : int<64> = 0
+    WHILE i < p3_cnt {
+        IF (p3_dead[i] == 0 || do_dead == 1) && p3_nlen[i] == p3_idl {
+            DECL j : int<64> = 0
+            DECL ok : int<64> = 1
+            WHILE j < p3_idl && ok == 1 {
+                IF p3_names[p3_noff[i] + j] != p3_src[p3_ids + j] {
+                    ok = 0
+                }
+                j = j + 1
+            }
+            IF ok == 1 {
+                RETURN i
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+FUNC p3_env_find() : int<64> {
+    RETURN p3_env_at(0)
+}
+
+FUNC p3_env_bind(v : int<64>) {
+    DECL ex : int<64> = p3_env_at(1)
+    IF ex >= 0 {
+        p3_val[ex] = v
+        p3_dead[ex] = 0
+    }
+    ELSE {
+        p3_noff[p3_cnt] = len(p3_names)
+        p3_nlen[p3_cnt] = p3_idl
+        DECL j : int<64> = 0
+        WHILE j < p3_idl {
+            p3_names[len(p3_names)] = p3_src[p3_ids + j]
+            j = j + 1
+        }
+        p3_val[p3_cnt] = v
+        p3_dead[p3_cnt] = 0
+        p3_cnt = p3_cnt + 1
+    }
+}
+
+FUNC p3_env_poison() {
+    DECL ex : int<64> = p3_env_at(1)
+    IF ex >= 0 {
+        p3_dead[ex] = 1
+    }
+}
+
+# ---------------- evaluator ----------------
+DECL p3_rp : int<64> = 0
+DECL p3_re : int<64> = 0
+DECL p3_ok : int<64> = 1
+
+FUNC p3_skip() {
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        IF p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = p3_src[p3_rp]
+            IF c == 32 || c == 9 {
+                p3_rp = p3_rp + 1
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+}
+
+FUNC p3_isdig(c : int<64>) : int<64> {
+    IF c >= 48 && c <= 57 {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC p3_isidc(c : int<64>) : int<64> {
+    IF c >= 65 && c <= 90 {
+        RETURN 1
+    }
+    IF c >= 97 && c <= 122 {
+        RETURN 1
+    }
+    IF c == 95 || (c >= 48 && c <= 57) {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+FUNC p3_powi(a : int<64>, b : int<64>) : int<64> {
+    DECL r : int<64> = 1
+    DECL i : int<64> = 0
+    WHILE i < b {
+        r = r * a
+        i = i + 1
+    }
+    RETURN r
+}
+
+FUNC p3_atom() : int<64> {
+    p3_skip()
+    IF p3_rp >= p3_re {
+        p3_ok = 0
+        RETURN 0
+    }
+    DECL c : int<64> = p3_src[p3_rp]
+    IF c == 40 {
+        p3_rp = p3_rp + 1
+        DECL fid : int<64> = fn_id("p3_expr")
+        DECL v : int<64> = call_fn(fid, 0)      # trampoline: p3_expr()
+        p3_skip()
+        IF p3_rp >= p3_re || p3_src[p3_rp] != 41 {
+            p3_ok = 0
+            RETURN 0
+        }
+        p3_rp = p3_rp + 1
+        RETURN v
+    }
+    IF p3_isdig(c) == 1 {
+        DECL v2 : int<64> = 0
+        WHILE p3_rp < p3_re && p3_isdig(p3_src[p3_rp]) == 1 {
+            v2 = v2 * 10 + (p3_src[p3_rp] - 48)
+            p3_rp = p3_rp + 1
+        }
+        RETURN v2
+    }
+    IF p3_isidc(c) == 1 {
+        p3_ids = p3_rp
+        WHILE p3_rp < p3_re && p3_isidc(p3_src[p3_rp]) == 1 {
+            p3_rp = p3_rp + 1
+        }
+        p3_idl = p3_rp - p3_ids
+        DECL idx : int<64> = p3_env_find()
+        IF idx < 0 {
+            p3_ok = 0
+            RETURN 0
+        }
+        RETURN p3_val[idx]
+    }
+    p3_ok = 0
+    RETURN 0
+}
+
+FUNC p3_pow() : int<64> {
+    DECL base : int<64> = p3_atom()
+    p3_skip()
+    IF p3_ok == 1 && p3_rp + 1 < p3_re && p3_src[p3_rp] == 42 && p3_src[p3_rp + 1] == 42 {
+        p3_rp = p3_rp + 2
+        DECL fid : int<64> = fn_id("p3_unary")
+        DECL e : int<64> = call_fn(fid, 0)      # trampoline: p3_unary()
+        IF e < 0 {
+            p3_ok = 0
+            RETURN 0
+        }
+        RETURN p3_powi(base, e)
+    }
+    RETURN base
+}
+
+FUNC p3_unary() : int<64> {
+    p3_skip()
+    IF p3_rp >= p3_re {
+        p3_ok = 0
+        RETURN 0
+    }
+    DECL c : int<64> = p3_src[p3_rp]
+    IF c == 45 {
+        p3_rp = p3_rp + 1
+        DECL v : int<64> = p3_unary()
+        RETURN 0 - v
+    }
+    IF c == 126 {
+        p3_rp = p3_rp + 1
+        DECL v2 : int<64> = p3_unary()
+        RETURN 0 - v2 - 1
+    }
+    RETURN p3_pow()
+}
+
+FUNC p3_mul() : int<64> {
+    DECL v : int<64> = p3_unary()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = p3_src[p3_rp]
+            IF c == 42 && (p3_rp + 1 >= p3_re || p3_src[p3_rp + 1] != 42) {
+                p3_rp = p3_rp + 1
+                DECL r : int<64> = p3_unary()
+                v = v * r
+            }
+            ELSE {
+                IF c == 37 {
+                    p3_rp = p3_rp + 1
+                    DECL r2 : int<64> = p3_unary()
+                    IF r2 == 0 {
+                        p3_ok = 0
+                        RETURN 0
+                    }
+                    ELSE {
+                        v = v % r2
+                    }
+                }
+                ELSE {
+                    IF c == 47 {
+                        p3_ok = 0      # float semantics; never fold '/'
+                        RETURN 0
+                    }
+                    ELSE {
+                        done = 1
+                    }
+                }
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_add() : int<64> {
+    DECL v : int<64> = p3_mul()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = p3_src[p3_rp]
+            IF c == 43 {
+                p3_rp = p3_rp + 1
+                DECL r : int<64> = p3_mul()
+                v = v + r
+            }
+            ELSE {
+                IF c == 45 {
+                    p3_rp = p3_rp + 1
+                    DECL r2 : int<64> = p3_mul()
+                    v = v - r2
+                }
+                ELSE {
+                    done = 1
+                }
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_shift() : int<64> {
+    DECL v : int<64> = p3_add()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp + 1 >= p3_re {
+            done = 1
+        }
+        ELSE {
+            DECL c1 : int<64> = p3_src[p3_rp]
+            DECL c2 : int<64> = p3_src[p3_rp + 1]
+            IF c1 == 60 && c2 == 60 {
+                p3_rp = p3_rp + 2
+                DECL r : int<64> = p3_add()
+                v = v << r
+            }
+            ELSE {
+                IF c1 == 62 && c2 == 62 && (p3_rp + 2 >= p3_re || p3_src[p3_rp + 2] != 62) {
+                    p3_rp = p3_rp + 2
+                    DECL r2 : int<64> = p3_add()
+                    v = v >> r2
+                }
+                ELSE {
+                    done = 1
+                }
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_and() : int<64> {
+    DECL v : int<64> = p3_shift()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            IF p3_src[p3_rp] == 38 && (p3_rp + 1 >= p3_re || p3_src[p3_rp + 1] != 38) {
+                p3_rp = p3_rp + 1
+                DECL r : int<64> = p3_shift()
+                v = v & r
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_xor() : int<64> {
+    DECL v : int<64> = p3_and()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            IF p3_src[p3_rp] == 94 {
+                p3_rp = p3_rp + 1
+                DECL r : int<64> = p3_and()
+                v = v ^ r
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_or() : int<64> {
+    DECL v : int<64> = p3_xor()
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        p3_skip()
+        IF p3_ok == 0 || p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            IF p3_src[p3_rp] == 124 && (p3_rp + 1 >= p3_re || p3_src[p3_rp + 1] != 124) {
+                p3_rp = p3_rp + 1
+                DECL r : int<64> = p3_xor()
+                v = v | r
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+    RETURN v
+}
+
+FUNC p3_expr() : int<64> {
+    RETURN p3_or()
+}
+
+# ---------------- int -> decimal ----------------
+# NOTE (machine contract): typed buffers buf<N,T> must be globals —
+# local typed-buffer DECLs crash the machine. p3_digits is global.
+DECL p3_dst : buf<> = strbuf("")
+DECL p3_digits : buf<192, int<64>> = null
+FUNC p3_emit_int(v : int<64>) {
+    DECL x : int<64> = v
+    IF x < 0 {
+        p3_dst[len(p3_dst)] = 45
+        x = 0 - x
+    }
+    DECL nd : int<64> = 0
+    IF x == 0 {
+        p3_digits[0] = 0
+        nd = 1
+    }
+    ELSE {
+        WHILE x > 0 {
+            p3_digits[nd] = x % 10
+            x = x //// 10
+            nd = nd + 1
+        }
+    }
+    DECL i : int<64> = nd
+    WHILE i > 0 {
+        p3_dst[len(p3_dst)] = 48 + p3_digits[i - 1]
+        i = i - 1
+    }
+}
+
+FUNC p3_skipws() {         # advance p3_rp past ws, no end marker games
+    DECL done : int<64> = 0
+    WHILE done == 0 {
+        IF p3_rp >= p3_re {
+            done = 1
+        }
+        ELSE {
+            DECL c : int<64> = p3_src[p3_rp]
+            IF c == 32 || c == 9 {
+                p3_rp = p3_rp + 1
+            }
+            ELSE {
+                done = 1
+            }
+        }
+    }
+}
+
+# ---------------- main ----------------
+DECL p3_in : str<utf8> = arg(0)
+DECL p3_out : str<utf8> = arg(1)
+DECL p3_have : int<64> = 0
+p3_src = load(p3_in)
+IF p3_src == null {
+    YIELD "pass3: cannot read input"
+}
+ELSE {
+    p3_have = 1
+}
+
+DECL p3_folded : int<64> = 0
+DECL kw_ty : buf<> = strbuf("int<64>")
+
+IF p3_have == 1 {
+    DECL p3_i : int<64> = 0
+    DECL p3_n : int<64> = len(p3_src)
+    WHILE p3_i < p3_n {
+        DECL ls : int<64> = p3_i
+        WHILE p3_i < p3_n && p3_src[p3_i] != 10 {
+            p3_i = p3_i + 1
+        }
+        DECL le : int<64> = p3_i
+        DECL handled : int<64> = 0
+
+        # Soundness (v1): fold ONLY top-level (column-0) 'DECL' lines —
+        # these are globals with unambiguous scope. For any other col-0
+        # line that assigns to a tracked name ('x = ...', 'x += ...'),
+        # poison the env entry so no stale constant propagates.
+        p3_rp = ls
+        p3_re = le
+        p3_skip()
+        DECL p : int<64> = p3_rp
+        DECL col0 : int<64> = 0
+        IF p == ls {
+            col0 = 1
+        }
+        IF col0 == 1 && (p + 4 >= le || p3_src[p] != 68 || p3_src[p + 1] != 69 || p3_src[p + 2] != 67 || p3_src[p + 3] != 76) {
+            # non-DECL top-level line: poison leading identifier on assign
+            IF p < le && p3_isidc(p3_src[p]) == 1 {
+                DECL i0 : int<64> = p
+                WHILE i0 < le && p3_isidc(p3_src[i0]) == 1 {
+                    i0 = i0 + 1
+                }
+                DECL q0 : int<64> = i0
+                DECL wsp : int<64> = 0
+                WHILE wsp == 0 {
+                    IF q0 >= le {
+                        wsp = 1
+                    }
+                    ELSE {
+                        IF p3_src[q0] == 32 || p3_src[q0] == 9 {
+                            q0 = q0 + 1
+                        }
+                        ELSE {
+                            wsp = 1
+                        }
+                    }
+                }
+                IF q0 < le {
+                    DECL ac : int<64> = p3_src[q0]
+                    IF ac == 61 || ac == 43 || ac == 45 || ac == 42 || ac == 47 || ac == 37 || ac == 38 || ac == 124 || ac == 94 || ac == 60 || ac == 62 {
+                        p3_ids = p
+                        p3_idl = i0 - p
+                        p3_env_poison()
+                    }
+                }
+            }
+        }
+        IF col0 == 1 && p + 4 < le && p3_src[p] == 68 && p3_src[p + 1] == 69 && p3_src[p + 2] == 67 && p3_src[p + 3] == 76 {
+            IF p3_src[p + 4] == 32 || p3_src[p + 4] == 9 {
+                p = p + 5
+                p3_rp = p
+                p3_re = le
+                p3_skip()
+                p = p3_rp
+                # identifier
+                DECL ids2 : int<64> = p
+                WHILE p < le && p3_isidc(p3_src[p]) == 1 {
+                    p = p + 1
+                }
+                p3_ids = ids2
+                p3_idl = p - ids2
+                p3_dns = ids2
+                p3_dnl = p - ids2
+                IF p3_idl > 0 {
+                    p3_rp = p
+                    p3_re = le
+                    p3_skip()
+                    p = p3_rp
+                    IF p < le && p3_src[p] == 58 {
+                        p = p + 1
+                        p3_rp = p
+                        p3_re = le
+                        p3_skip()
+                        p = p3_rp
+                        IF p + 7 <= le {
+                            DECL mt : int<64> = 1
+                            DECL q2 : int<64> = 0
+                            WHILE q2 < 7 {
+                                IF p3_src[p + q2] != kw_ty[q2] {
+                                    mt = 0
+                                }
+                                q2 = q2 + 1
+                            }
+                            IF mt == 1 {
+                                p = p + 7
+                                p3_rp = p
+                                p3_re = le
+                                p3_skip()
+                                p = p3_rp
+                                IF p < le && p3_src[p] == 61 {
+                                    p = p + 1
+                                    DECL re2 : int<64> = le
+                                    DECL s : int<64> = p
+                                    DECL stop2 : int<64> = 0
+                                    WHILE s < le && stop2 == 0 {
+                                        DECL cc : int<64> = p3_src[s]
+                                        IF cc == 35 || cc == 34 || cc == 36 || cc == 64 {
+                                            re2 = s
+                                            stop2 = 1
+                                        }
+                                        s = s + 1
+                                    }
+                                    p3_rp = p
+                                    p3_re = re2
+                                    p3_ok = 1
+                                    DECL r : int<64> = p3_expr()
+                                    p3_skip()
+                                    IF p3_ok == 1 && p3_rp >= p3_re {
+                                        DECL e : int<64> = ls
+                                        WHILE e < p3_dns {
+                                            p3_dst[len(p3_dst)] = p3_src[e]
+                                            e = e + 1
+                                        }
+                                        e = 0
+                                        WHILE e < p3_dnl {
+                                            p3_dst[len(p3_dst)] = p3_src[p3_dns + e]
+                                            e = e + 1
+                                        }
+                                        p3_dst[len(p3_dst)] = 32
+                                        p3_dst[len(p3_dst)] = 58
+                                        p3_dst[len(p3_dst)] = 32
+                                        q2 = 0
+                                        WHILE q2 < 7 {
+                                            p3_dst[len(p3_dst)] = kw_ty[q2]
+                                            q2 = q2 + 1
+                                        }
+                                        p3_dst[len(p3_dst)] = 32
+                                        p3_dst[len(p3_dst)] = 61
+                                        p3_dst[len(p3_dst)] = 32
+                                        p3_emit_int(r)
+                                        p3_dst[len(p3_dst)] = 10
+                                        p3_ids = p3_dns     # bind the DECL
+                                        p3_idl = p3_dnl     # name, not the
+                                        p3_env_bind(r)      # last RHS ident
+                                        p3_folded = p3_folded + 1
+                                        handled = 1
+                                    }
+                                    ELSE {
+                                        p3_ids = p3_dns
+                                        p3_idl = p3_dnl
+                                        p3_env_poison()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        IF handled == 0 {
+            DECL c2 : int<64> = ls
+            WHILE c2 < le {
+                p3_dst[len(p3_dst)] = p3_src[c2]
+                c2 = c2 + 1
+            }
+            p3_dst[len(p3_dst)] = 10
+        }
+        p3_i = p3_i + 1
+    }
+
+    save(p3_out, p3_dst)
+    YIELD "pass3: folded:"
+    YIELD p3_folded
+    YIELD "pass3: env:"
+    YIELD p3_cnt
+}

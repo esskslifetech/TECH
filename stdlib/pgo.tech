@@ -1,0 +1,130 @@
+# stdlib/pgo.tech — M3: profile-guided optimization counters, pure .tech.
+#
+# Instrumentation library: programs call pgo_hit(id) at loop heads; at exit
+# pgo_flush(path) writes a .tpgo profile (text lines "slot count"). The
+# advisor (mcp/pgo_advise.tech) reads .tpgo and suggests META directives
+# for the next compilation: hot-path promotion, cold-path @elim(strict),
+# loop-peeling thresholds.
+#
+# Slot space: 4096 counters (id & 4095). Typed buffers are globals
+# (machine contract).
+
+DECL pgo_counts : buf<32768, int<64>> = null     # 4096 counters
+DECL pgo_used : buf<4096, int<64>> = null        # slot ids in use (1-byte flags)
+DECL pgo_nonneg : int<64> = 0
+
+FUNC pgo_hit(id : int<64>) {
+    DECL s : int<64> = id & 4095
+    IF pgo_used[s] == 0 {
+        pgo_used[s] = 1
+    }
+    pgo_counts[s] = pgo_counts[s] + 1
+}
+
+FUNC pgo_get(id : int<64>) : int<64> {
+    RETURN pgo_counts[id & 4095]
+}
+
+FUNC pgo_total() : int<64> {
+    DECL t : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 4096 {
+        IF pgo_used[i] == 1 {
+            t = t + pgo_counts[i]
+        }
+        i = i + 1
+    }
+    RETURN t
+}
+
+FUNC pgo_slots() : int<64> {
+    DECL n : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 4096 {
+        IF pgo_used[i] == 1 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    RETURN n
+}
+
+# ---- .tpgo writer ----
+DECL pgo_buf : buf<> = strbuf("")
+DECL pgo_digits : buf<192, int<64>> = null
+
+FUNC pgo_put_int(v : int<64>) {
+    DECL x : int<64> = v
+    IF x < 0 {
+        pgo_buf[len(pgo_buf)] = 45
+        x = 0 - x
+    }
+    DECL nd : int<64> = 0
+    IF x == 0 {
+        pgo_buf[len(pgo_buf)] = 48
+        RETURN 0
+    }
+    WHILE x > 0 {
+        pgo_digits[nd] = x % 10
+        x = x //// 10
+        nd = nd + 1
+    }
+    WHILE nd > 0 {
+        pgo_buf[len(pgo_buf)] = 48 + pgo_digits[nd - 1]
+        nd = nd - 1
+    }
+    RETURN 0
+}
+
+FUNC pgo_flush(path : buf<>) {
+    pgo_buf = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 4096 {
+        IF pgo_used[i] == 1 {
+            pgo_put_int(i)
+            pgo_buf[len(pgo_buf)] = 32
+            pgo_put_int(pgo_counts[i])
+            pgo_buf[len(pgo_buf)] = 10
+        }
+        i = i + 1
+    }
+    save(path, pgo_buf)
+    pgo_nonneg = 1
+}
+
+# ---- .tpgo reader (same format) ----
+FUNC pgo_read(path : buf<>) : int<64> {
+    DECL d : buf<> = load(path)
+    IF d == null {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    DECL read_n : int<64> = 0
+    WHILE i < len(d) {
+        DECL slot : int<64> = 0
+        WHILE i < len(d) && d[i] != 32 {
+            slot = slot * 10 + (d[i] - 48)
+            i = i + 1
+        }
+        i = i + 1
+        DECL cnt : int<64> = 0
+        WHILE i < len(d) && d[i] != 10 {
+            cnt = cnt * 10 + (d[i] - 48)
+            i = i + 1
+        }
+        i = i + 1
+        pgo_used[slot & 4095] = 1
+        pgo_counts[slot & 4095] = cnt
+        read_n = read_n + 1
+    }
+    RETURN read_n
+}
+
+FUNC pgo_reset() {
+    DECL i : int<64> = 0
+    WHILE i < 4096 {
+        pgo_used[i] = 0
+        pgo_counts[i] = 0
+        i = i + 1
+    }
+}

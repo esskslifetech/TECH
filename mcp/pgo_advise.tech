@@ -1,0 +1,51 @@
+# mcp/pgo_advise.tech — M3: reads a .tpgo profile and recommends directives.
+#
+# Usage: pgo_advise <profile.tpgo>
+#
+# Classification (plan M3): slots whose count >= 50% of the maximum count
+# are HOT (recommend hot-path promotion + loop peeling for the observed
+# iteration count); slots <= 1% are COLD (recommend @elim(strict)); the
+# rest WARM.
+#
+# YIELDS one record per slot: slot id, class (2=hot 1=warm 0=cold), count.
+
+IMPORT stdlib/pgo
+
+DECL pa_in : str<utf8> = arg(0)
+DECL pa_n : int<64> = pgo_read(strbuf(pa_in))
+IF pa_n == 0 {
+    YIELD "pgo_advise: empty or missing profile"
+}
+ELSE {
+    DECL pa_max : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 4096 {
+        IF pgo_used[i] == 1 {
+            IF pgo_counts[i] > pa_max {
+                pa_max = pgo_counts[i]
+            }
+        }
+        i = i + 1
+    }
+    YIELD "pgo_advise: slots:"
+    YIELD pa_n
+    YIELD "pgo_advise: max-count:"
+    YIELD pa_max
+    DECL s : int<64> = 0
+    WHILE s < 4096 {
+        IF pgo_used[s] == 1 {
+            DECL cls : int<64> = 1
+            IF pgo_counts[s] * 2 >= pa_max {
+                cls = 2
+            }
+            IF pgo_counts[s] * 100 <= pa_max {
+                cls = 0
+            }
+            YIELD s
+            YIELD cls
+            YIELD pgo_counts[s]
+        }
+        s = s + 1
+    }
+    YIELD "pgo_advise: hot slots -> promote + peel; cold slots -> @elim(strict)"
+}

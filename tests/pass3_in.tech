@@ -1,0 +1,30 @@
+# tests/pass3_in.tech — fixture for Pass 3 (constant folding).
+# Foldable top-level DECLs with cascade + non-foldable control cases.
+
+DECL WIDTH : int<64> = 16
+DECL HEIGHT : int<64> = 8
+DECL AREA : int<64> = WIDTH * HEIGHT
+DECL PADDED : int<64> = (AREA + WIDTH) << 1
+DECL MASK : int<64> = (AREA & 63) | 5
+DECL NEGV : int<64> = 0 - (HEIGHT % 5)
+DECL POWV : int<64> = 2 ** (HEIGHT % 4 + 2)
+
+DECL counter : int<64> = 0
+counter += 7
+DECL live : int<64> = counter + 1
+
+DECL floaty : int<64> = 7 / 2
+
+DECL msg : str<utf8> = "WIDTH * HEIGHT stays text"
+
+FUNC addem(a : int<64>, b : int<64>) : int<64> {
+    RETURN a + b + AREA
+}
+
+YIELD AREA
+YIELD PADDED
+YIELD MASK
+YIELD NEGV
+YIELD POWV
+YIELD live
+YIELD addem(1, 2)

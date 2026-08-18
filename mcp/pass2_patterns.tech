@@ -1,0 +1,289 @@
+# mcp/pass2_patterns.tech — Super MCP Pass 2: pattern analysis + annotation.
+#
+# Usage: pass2_patterns <input.tech> <output.tech>
+#
+# Loads the extensible registry (stdlib/patterns.tech), scans the input
+# source for FLOW/FILTER loop shapes, classifies them against registered
+# shapes, and writes an annotated source where detected loops carry the
+# appropriate META directive for the compiler's downstream passes:
+#
+#   dense_3d_mac      ->  META @optimize(pattern:matmul)     (if absent)
+#   stencil_mac       ->  META @optimize(pattern:convolution)
+#   registered user   ->  META @known(pattern:<name>)
+#
+# Prints the pattern table (one YIELD per entry: name, shape, ops-estimate
+# at N=128) so the pipeline driver can log it.
+#
+# NOTE: shape matching is a documented heuristic textual analysis. The
+# authoritative pattern match remains the compiler's own AST pass; this
+# pass only *annotates* — it never removes or reorders code.
+
+IMPORT stdlib/patterns
+
+DECL p2_in : str<utf8> = arg(0)
+DECL p2_out : str<utf8> = arg(1)
+DECL p2_src : buf<> = load(p2_in)
+IF p2_src == null {
+    YIELD "pass2: cannot read input"
+}
+ELSE {
+
+# ---------- tiny text helpers (self-contained) ----------
+DECL p2_dst : buf<> = strbuf("")
+
+# does line [ls,le) contain the byte sequence `needle`?
+DECL p2_ndl : buf<> = strbuf("")
+FUNC p2_has(ls : int<64>, le : int<64>) : int<64> {
+    IF len(p2_ndl) == 0 {
+        RETURN 0
+    }
+    DECL i : int<64> = ls
+    WHILE i + len(p2_ndl) <= le {
+        DECL j : int<64> = 0
+        DECL ok : int<64> = 1
+        WHILE j < len(p2_ndl) && ok == 1 {
+            IF p2_src[i + j] != p2_ndl[j] {
+                ok = 0
+            }
+            j = j + 1
+        }
+        IF ok == 1 {
+            RETURN 1
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+
+# does line start (after ws) with word w?
+DECL p2_w : buf<> = strbuf("")
+FUNC p2_starts(ls : int<64>, le : int<64>) : int<64> {
+    DECL i : int<64> = ls
+    WHILE i < le && (p2_src[i] == 32 || p2_src[i] == 9) {
+        i = i + 1
+    }
+    DECL j : int<64> = 0
+    WHILE j < len(p2_w) {
+        IF i + j >= le {
+            RETURN 0
+        }
+        IF p2_src[i + j] != p2_w[j] {
+            RETURN 0
+        }
+        j = j + 1
+    }
+    RETURN 1
+}
+
+# count top-level commas inside the "..." of "...[ranges]"
+FUNC p2_dims(ls : int<64>, le : int<64>) : int<64> {
+    DECL dims : int<64> = 0
+    DECL depth : int<64> = 0
+    DECL i : int<64> = ls
+    WHILE i < le {
+        DECL c : int<64> = p2_src[i]
+        IF c == 46 {
+            # '.' — "..." begins the range expression
+            IF i + 2 < le && p2_src[i + 1] == 46 && p2_src[i + 2] == 46 {
+                depth = 1
+            }
+        }
+        IF depth == 1 {
+            IF c == 44 {
+                dims = dims + 1
+            }
+            IF c == 93 {
+                depth = 0
+            }
+        }
+        i = i + 1
+    }
+    IF dims == 0 {
+        RETURN 0
+    }
+    RETURN dims + 1
+}
+
+# emit annotation line: "META @optimize(pattern:" + name + ")"
+DECL p2_aname : buf<> = strbuf("")
+FUNC p2_emit_known() {
+    DECL pre : buf<> = strbuf("META @known(pattern:")
+    DECL i : int<64> = 0
+    WHILE i < len(pre) {
+        p2_dst[len(p2_dst)] = pre[i]
+        i = i + 1
+    }
+    i = 0
+    WHILE i < len(p2_aname) {
+        p2_dst[len(p2_dst)] = p2_aname[i]
+        i = i + 1
+    }
+    p2_dst[len(p2_dst)] = 41
+    p2_dst[len(p2_dst)] = 10
+}
+DECL p2_optname : buf<> = strbuf("")
+FUNC p2_emit_optimize() {
+    DECL pre : buf<> = strbuf("META @optimize(pattern:")
+    DECL i : int<64> = 0
+    WHILE i < len(pre) {
+        p2_dst[len(p2_dst)] = pre[i]
+        i = i + 1
+    }
+    i = 0
+    WHILE i < len(p2_optname) {
+        p2_dst[len(p2_dst)] = p2_optname[i]
+        i = i + 1
+    }
+    p2_dst[len(p2_dst)] = 41
+    p2_dst[len(p2_dst)] = 10
+}
+
+# scan a loop body [bs, be) for MAC shape: "+=" and "*"
+FUNC p2_mac(bs : int<64>, be : int<64>) : int<64> {
+    p2_ndl = strbuf("+=")
+    DECL has_acc : int<64> = p2_has(bs, be)
+    p2_ndl = strbuf("*")
+    DECL has_mul : int<64> = p2_has(bs, be)
+    IF has_acc == 1 && has_mul == 1 {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+DECL p2_hits : int<64> = 0
+DECL p2_i : int<64> = 0
+DECL p2_n : int<64> = len(p2_src)
+
+WHILE p2_i < p2_n {
+    DECL ls : int<64> = p2_i
+    WHILE p2_i < p2_n && p2_src[p2_i] != 10 {
+        p2_i = p2_i + 1
+    }
+    DECL le : int<64> = p2_i
+
+    DECL is_flow : int<64> = 0
+    DECL is_filter : int<64> = 0
+    p2_w = strbuf("FLOW")
+    IF p2_starts(ls, le) == 1 {
+        is_flow = 1
+    }
+    p2_w = strbuf("PARALLEL")
+    IF p2_starts(ls, le) == 1 {
+        is_flow = 1
+    }
+    p2_w = strbuf("FILTER")
+    IF p2_starts(ls, le) == 1 {
+        is_filter = 1
+    }
+
+    IF is_flow == 1 || is_filter == 1 {
+        # find loop body: brace-match starting at the header's own '{'
+        DECL j : int<64> = ls
+        DECL depth : int<64> = 0
+        DECL bs : int<64> = le + 1
+        WHILE j < le && depth == 0 {
+            IF p2_src[j] == 123 {
+                depth = 1
+                bs = j + 1
+            }
+            j = j + 1
+        }
+        DECL be : int<64> = bs
+        DECL closed : int<64> = 0
+        DECL j2 : int<64> = bs
+        WHILE j2 < p2_n && closed == 0 {
+            DECL c : int<64> = p2_src[j2]
+            IF c == 123 {
+                depth = depth + 1
+            }
+            IF c == 125 {
+                depth = depth - 1
+                IF depth == 0 {
+                    closed = 1
+                    be = j2
+                }
+            }
+            j2 = j2 + 1
+        }
+
+        # already annotated? look back one line
+        DECL ann : int<64> = 0
+        IF ls > 1 {
+            DECL ps : int<64> = ls - 1
+            WHILE ps > 0 && p2_src[ps - 1] != 10 {
+                ps = ps - 1
+            }
+            p2_ndl = strbuf("META")
+            IF p2_has(ps, ls - 1) == 1 {
+                ann = 1
+            }
+        }
+
+        IF ann == 0 && closed == 1 {
+            DECL dims : int<64> = p2_dims(ls, le)
+            DECL matched : int<64> = 0 - 1
+            IF is_filter == 1 && p2_mac(bs, be) == 1 {
+                matched = pattern_find(strbuf("convolution"))
+            }
+            ELSE {
+                IF is_flow == 1 && dims == 3 && p2_mac(bs, be) == 1 {
+                    matched = pattern_find(strbuf("matmul"))
+                }
+                ELSE {
+                    # user-registered shapes: heuristic signatures
+                    IF is_flow == 1 && dims == 1 {
+                        p2_ndl = strbuf("queue")
+                        DECL hasq : int<64> = p2_has(bs, be)
+                        p2_ndl = strbuf("visited")
+                        DECL hasv : int<64> = p2_has(bs, be)
+                        IF hasq == 1 || hasv == 1 {
+                            matched = pattern_find(strbuf("graph_bfs"))
+                        }
+                    }
+                }
+            }
+            IF matched >= 0 {
+                p2_hits = p2_hits + 1
+                DECL tmp : buf<> = strbuf("")
+                pattern_name(matched, tmp)
+                IF matched < 4 {
+                    p2_optname = tmp
+                    p2_emit_optimize()
+                }
+                ELSE {
+                    p2_aname = tmp
+                    p2_emit_known()
+                }
+            }
+        }
+    }
+
+    # copy the original line verbatim
+    DECL k : int<64> = ls
+    WHILE k < le {
+        p2_dst[len(p2_dst)] = p2_src[k]
+        k = k + 1
+    }
+    p2_dst[len(p2_dst)] = 10
+    p2_i = p2_i + 1
+}
+
+save(p2_out, p2_dst)
+
+# ---- pattern table report ----
+YIELD "pass2: patterns registered:"
+YIELD pattern_count()
+DECL r : int<64> = 0
+WHILE r < pattern_count() {
+    DECL nm : buf<> = strbuf("")
+    DECL sh : buf<> = strbuf("")
+    pattern_name(r, nm)
+    pattern_shape_name(r, sh)
+    YIELD mkstr(nm)
+    YIELD mkstr(sh)
+    YIELD pattern_estimate(pattern_ops(r), pattern_coef(r), 128)
+    r = r + 1
+}
+YIELD "pass2: annotations added:"
+YIELD p2_hits
+}
