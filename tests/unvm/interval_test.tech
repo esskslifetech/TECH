@@ -1,0 +1,47 @@
+# tests/unvm/interval_test.tech — V0.2: interval certificates, cancellation
+IMPORT unvm/verification/interval.tech
+IMPORT unvm/verification/certificates.tech
+
+cert_clear()
+
+# uncertain inputs x in [1, 2], y in [0.5, 1.5]
+ucg_reset()
+DECL ts : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL x : int<64> = ucg_const(ts, 0, 1.5)
+DECL y : int<64> = ucg_const(ts, 0, 1.0)
+DECL prod : int<64> = ucg_bin(4, ts, 0, x, y)   # [0.5, 3]
+DECL dif : int<64> = ucg_bin(3, ts, 0, x, x)   # catastrophic: [-1, 1]
+iv_set(x, 1.0, 2.0)
+iv_set(y, 0.5, 1.5)
+iv_run(g_u_nn)
+
+# containment of true values (U3 calls this the uncertainty contract)
+YIELD cert_bound(1401, iv_contains(prod, 2.0), 1, 0)   # 1.6 * 1.2 in [.5,3]
+YIELD cert_bound(1402, iv_contains(dif, 0.0), 1, 0)
+
+# exact propagated widths: prod width 2.5, dif width 2.0
+FUNC m3(f : float<64>) : int<64> {
+    IF f >= 0.0 { RETURN (f * 1000.0 + 0.5) //// 1 }
+    RETURN 0 - (((0.0 - f) * 1000.0 + 0.5) //// 1)
+}
+YIELD cert_bound(1403, m3(iv_width(prod)), 2500, 1)
+YIELD cert_bound(1404, m3(iv_width(dif)), 2000, 1)
+
+# catastrophic cancellation detected exactly once
+YIELD cert_bound(1405, iv_cancels(g_u_nn), 1, 0)
+
+# sqrt/exp monotone propagation: sqrt([1,2]) subset of [1, 1.415]
+ucg_reset()
+DECL ts2 : int<64> = ucg_type_reg(1, 1, 0, 0, 0)
+DECL u : int<64> = ucg_const(ts2, 0, 1.5)
+DECL r : int<64> = ucg_un(8, ts2, 0, u)
+iv_set(u, 1.0, 2.0)
+iv_run(g_u_nn)
+YIELD cert_bound(1406, iv_contains(r, 1.224744871), 1, 0)
+DECL w : int<64> = m3(iv_width(r))
+DECL wok : int<64> = 0
+IF w >= 414 && w <= 415 { wok = 1 }
+YIELD cert_bound(1407, wok, 1, 0)
+
+YIELD cert_fails()
+YIELD cert_verify()

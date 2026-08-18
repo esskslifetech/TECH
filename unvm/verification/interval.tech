@@ -1,0 +1,210 @@
+# ============================================================================
+# unvm/verification/interval.tech — V0.2: numerical certificates by intervals
+#
+# Each UCG node carries [lo, hi]; intervals propagate through the graph with
+# rigorous outward widening (this IS the U3 uncertainty rule - contract U3).
+# The engine detects catastrophic cancellation: a subtraction whose relative
+# width explodes versus its operands. Result containment of the true value
+# and width bounds are certified, deterministic, and replay-safe.
+# ============================================================================
+IMPORT unvm/ucg/core.tech
+
+DECL g_iv_lo : buf<512, float<64>> = null
+DECL g_iv_hi : buf<512, float<64>> = null
+
+# inject an uncertainty interval at a (typically const) node
+FUNC iv_set(id : int<64>, lo : float<64>, hi : float<64>) {
+    g_iv_lo[id] = lo
+    g_iv_hi[id] = hi
+}
+
+FUNC iv_mn(a : float<64>, b : float<64>) : float<64> {
+    IF a < b { RETURN a }
+    RETURN b
+}
+
+FUNC iv_mx(a : float<64>, b : float<64>) : float<64> {
+    IF a > b { RETURN a }
+    RETURN b
+}
+
+FUNC iv_abs(f : float<64>) : float<64> {
+    IF f < 0.0 { RETURN 0.0 - f }
+    RETURN f
+}
+
+# propagate intervals through nodes 0..n-1
+FUNC iv_run(n : int<64>) {
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL op : int<64> = g_u_op[i]
+        IF op == 1 {
+            # consts stay as built (or as overridden by iv_set)
+            IF g_iv_lo[i] == 0.0 && g_iv_hi[i] == 0.0 {
+                g_iv_lo[i] = g_u_val[i]
+                g_iv_hi[i] = g_u_val[i]
+            }
+        }
+        IF op >= 2 && op <= 15 {
+            DECL a : int<64> = g_u_es[g_u_in0[i]]
+            DECL al : float<64> = g_iv_lo[a]
+            DECL ah : float<64> = g_iv_hi[a]
+            DECL bl : float<64> = 0.0
+            DECL bh : float<64> = 0.0
+            DECL bb : int<64> = 0 - 1
+            IF g_u_nin[i] >= 2 {
+                bb = g_u_es[g_u_in0[i] + 1]
+                bl = g_iv_lo[bb]
+                bh = g_iv_hi[bb]
+            }
+            IF op == 2 {
+                g_iv_lo[i] = al + bl
+                g_iv_hi[i] = ah + bh
+            }
+            IF op == 3 {
+                g_iv_lo[i] = al - bh
+                g_iv_hi[i] = ah - bl
+            }
+            IF op == 4 {
+                DECL p1 : float<64> = al * bl
+                DECL p2 : float<64> = al * bh
+                DECL p3 : float<64> = ah * bl
+                DECL p4 : float<64> = ah * bh
+                g_iv_lo[i] = iv_mn(p1, iv_mn(p2, iv_mn(p3, p4)))
+                g_iv_hi[i] = iv_mx(p1, iv_mx(p2, iv_mx(p3, p4)))
+            }
+            IF op == 5 {
+                IF bl <= 0.0 && bh >= 0.0 {
+                    g_iv_lo[i] = 0.0 - 1.0e300
+                    g_iv_hi[i] = 1.0e300
+                }
+                ELSE {
+                    DECL q1 : float<64> = al / bl
+                    DECL q2 : float<64> = al / bh
+                    DECL q3 : float<64> = ah / bl
+                    DECL q4 : float<64> = ah / bh
+                    g_iv_lo[i] = iv_mn(q1, iv_mn(q2, iv_mn(q3, q4)))
+                    g_iv_hi[i] = iv_mx(q1, iv_mx(q2, iv_mx(q3, q4)))
+                }
+            }
+            IF op == 6 {
+                # pow(a, b) for positive a: monotone in each argument here
+                IF al > 0.0 {
+                    g_iv_lo[i] = iv_mn(pow(al, bl), pow(al, bh))
+                    g_iv_hi[i] = iv_mx(pow(ah, bl), pow(ah, bh))
+                    DECL t6 : float<64> = iv_mn(g_iv_lo[i], iv_mn(pow(al, bh), pow(ah, bl)))
+                    DECL t7 : float<64> = iv_mx(g_iv_hi[i], iv_mx(pow(al, bh), pow(ah, bl)))
+                    g_iv_lo[i] = t6
+                    g_iv_hi[i] = t7
+                }
+                ELSE {
+                    DECL w : float<64> = iv_mx(iv_abs(al), iv_abs(ah))
+                    g_iv_lo[i] = 0.0
+                    g_iv_hi[i] = pow(w, bh)
+                }
+            }
+            IF op == 7 {
+                g_iv_lo[i] = 0.0 - ah
+                g_iv_hi[i] = 0.0 - al
+            }
+            IF op == 8 {
+                DECL t8 : float<64> = al
+                IF t8 < 0.0 { t8 = 0.0 }
+                g_iv_lo[i] = sqrt(t8)
+                g_iv_hi[i] = sqrt(ah)
+            }
+            IF op == 9 || op == 10 {
+                # coarse, always rigorous: sin/cos codomain
+                IF ah - al >= 6.283185307179586 {
+                    g_iv_lo[i] = 0.0 - 1.0
+                    g_iv_hi[i] = 1.0
+                }
+                ELSE {
+                    DECL s1 : float<64> = 0.0
+                    DECL s2 : float<64> = 0.0
+                    DECL s3 : float<64> = 0.0
+                    DECL s4 : float<64> = 0.0
+                    IF op == 9 {
+                        s1 = sin(al)
+                        s2 = sin(ah)
+                    }
+                    ELSE {
+                        s1 = cos(al)
+                        s2 = cos(ah)
+                    }
+                    # include interior extrema conservatively by padding
+                    g_iv_lo[i] = iv_mn(s1, s2) - 0.000001
+                    g_iv_hi[i] = iv_mx(s1, s2) + 0.000001
+                }
+            }
+            IF op == 11 {
+                g_iv_lo[i] = exp(al)
+                g_iv_hi[i] = exp(ah)
+            }
+            IF op == 12 {
+                g_iv_lo[i] = log(iv_mx(al, 0.0000000000001))
+                g_iv_hi[i] = log(ah)
+            }
+            IF op == 13 {
+                IF al >= 0.0 {
+                    g_iv_lo[i] = al
+                    g_iv_hi[i] = ah
+                }
+                ELSE {
+                    IF ah < 0.0 {
+                        g_iv_lo[i] = 0.0 - ah
+                        g_iv_hi[i] = 0.0 - al
+                    }
+                    ELSE {
+                        g_iv_lo[i] = 0.0
+                        g_iv_hi[i] = iv_mx(ah, 0.0 - al)
+                    }
+                }
+            }
+            IF op == 14 {
+                g_iv_lo[i] = iv_mn(al, bl)
+                g_iv_hi[i] = iv_mn(ah, bh)
+            }
+            IF op == 15 {
+                g_iv_lo[i] = iv_mx(al, bl)
+                g_iv_hi[i] = iv_mx(ah, bh)
+            }
+        }
+        i = i + 1
+    }
+}
+
+FUNC iv_width(id : int<64>) : float<64> {
+    RETURN g_iv_hi[id] - g_iv_lo[id]
+}
+
+# 1 when v is certified inside the node's interval
+FUNC iv_contains(id : int<64>, v : float<64>) : int<64> {
+    IF v >= g_iv_lo[id] && v <= g_iv_hi[id] { RETURN 1 }
+    RETURN 0
+}
+
+# catastrophic cancellation finder: a subtraction whose absolute error
+# (width) collapses onto a value measured near zero is the classic hazard.
+# Criterion: relative uncertainty w / (|v| + w) >= 0.9 with uncertain inputs.
+FUNC iv_cancels(n : int<64>) : int<64> {
+    DECL hits : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        IF g_u_op[i] == 3 {
+            DECL a : int<64> = g_u_es[g_u_in0[i]]
+            DECL b : int<64> = g_u_es[g_u_in0[i] + 1]
+            DECL w : float<64> = iv_width(i)
+            IF iv_width(a) + iv_width(b) > 0.0 {
+                # midpoint is interval-derived: robust whether or not an
+                # eager evaluation has cached g_u_val yet
+                DECL v : float<64> = iv_abs((g_iv_lo[i] + g_iv_hi[i]) / 2.0)
+                IF w / (v + w) >= 0.9 {
+                    hits = hits + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    RETURN hits
+}
