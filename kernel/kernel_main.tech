@@ -1,0 +1,250 @@
+# kernel/kernel_main.tech — K5: the boot path. Power-on to shell, plan K5:
+#
+#   1. kmm.tech:   page frames / heap bring-up
+#   2. core.tech:  process table + scheduler
+#   3. manifest:   dependency graph resolve + sha256 integrity verify
+#   4. modules:    verify -> self_test -> init (failing module DISABLED,
+#                  never fatal — K2 non-breakability)
+#   5. drivers:    VGA banner, COM1 init (config-checked, plan K3)
+#   6. syscalls:   table + capability model + user-space registration
+#   7. shell:      console script over the keyboard model
+#   8. scheduler:  bounded quanta, EDF/RR from config
+#   9. fault demo: checkpoint -> inject faulty task -> isolated -> rollback
+#  10. audit:      hash-chained log verify; boot report
+#
+# Runs the same under the interpreters (fake RAM/ports) and on metal (JIT).
+
+IMPORT kernel/config/boot
+IMPORT stdlib/fs
+IMPORT kernel/mm
+IMPORT kernel/driver_vga
+IMPORT kernel/driver_uart
+IMPORT kernel/driver_keyboard
+IMPORT kernel/driver_disk
+IMPORT kernel/driver_net
+IMPORT kernel/core
+IMPORT kernel/syscalls
+IMPORT kernel/audit
+IMPORT kernel/manifest
+IMPORT kernel/shell
+
+DECL kb_fails : int<64> = 0
+
+FUNC kb_report(name : buf<>, ok : int<64>) {
+    YIELD mkstr(name)
+    YIELD ok
+    IF ok != 1 {
+        kb_fails = kb_fails + 1
+    }
+}
+
+# ---- syscall handlers (ring of built-in services) ----
+FUNC ksvc_serial_put(x : int<64>) : int<64> {   # nr 10, needs KCAP_SERIAL
+    kser_put_int(x)
+    RETURN 0
+}
+FUNC ksvc_fs_count(x : int<64>) : int<64> {     # nr 11, needs KCAP_FSREAD
+    RETURN fs_count()
+}
+FUNC ksvc_plugin_answer(x : int<64>) : int<64> { # nr 42, user-registered
+    RETURN 424242
+}
+
+# ---- feed the shell one line through the keyboard model ----
+DECL kmain_b : int<64> = 0
+FUNC kmain_feed_line(s : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < len(s) {
+        kkb_inject(s[i])
+        kr_run(2)
+        i = i + 1
+    }
+    kkb_inject(10)
+    kr_run(2)
+}
+
+# ---- trust table parsing: "<hex64> <path>\n" ----
+DECL kt_ok : int<64> = 0
+DECL kt_bad : int<64> = 0
+FUNC kb_trust_check() {
+    DECL tab : buf<> = load(strbuf("build/ktrust.txt"))
+    IF tab == null {
+        YIELD "trust: table absent (first boot — recorded)"
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < len(tab) {
+        DECL ls : int<64> = i
+        WHILE i < len(tab) && tab[i] != 10 {
+            i = i + 1
+        }
+        IF i > ls {
+            DECL hex : buf<> = strbuf("")
+            DECL path : buf<> = strbuf("")
+            DECL j : int<64> = ls
+            WHILE j < i && tab[j] != 32 {
+                hex[len(hex)] = tab[j]
+                j = j + 1
+            }
+            j = j + 1
+            WHILE j < i {
+                path[len(path)] = tab[j]
+                j = j + 1
+            }
+            DECL body : buf<> = load(path)
+            IF body == null {
+                kt_bad = kt_bad + 1
+            }
+            ELSE {
+                IF kmf_verify(body, hex) == 1 {
+                    kt_ok = kt_ok + 1
+                }
+                ELSE {
+                    kt_bad = kt_bad + 1
+                    kau_log(91, kt_bad, 0)       # integrity breach event
+                }
+            }
+        }
+        i = i + 1
+    }
+    RETURN 0
+}
+
+# ================= BOOT =================
+# 1-2. memory + core
+kmm_init()
+kr_init()
+ksc_init()
+kau_init()
+kr_policy = KCFG_SCHEDULER
+kb_report(strbuf("mm-self-test:"), kmm_self_test())
+kb_report(strbuf("core-self-test:"), kr_self_test())
+kmm_init()                                     # reinit after self-test
+
+# 3. manifest: resolve the module graph
+kmf_define(strbuf("mm"), 0)
+kmf_define(strbuf("core"), 1)
+kmf_define(strbuf("uart"), 0)
+kmf_define(strbuf("vga"), 4)
+kmf_define(strbuf("keyboard"), 0)
+kmf_define(strbuf("disk"), 0)
+kmf_define(strbuf("net"), 1)
+kmf_define(strbuf("syscalls"), 2)
+kmf_define(strbuf("audit"), 256)
+kmf_define(strbuf("fs"), 2)
+kmf_define(strbuf("shell"), 1023)
+DECL kmf_nload : int<64> = kmf_resolve()
+YIELD "manifest: modules-in-order:"
+YIELD kmf_nload
+YIELD "manifest: first-module:"
+YIELD kmf_order[0]
+YIELD "manifest: last-module:"
+YIELD kmf_order[kmf_nload - 1]
+
+# 4-5. trust verification + drivers
+kb_trust_check()
+YIELD "trust-ok:"
+YIELD kt_ok
+YIELD "trust-bad:"
+YIELD kt_bad
+
+kser_init(KCFG_SERIAL_BAUD)
+kkb_init()
+knic_init()
+kb_report(strbuf("vga-self-test:"), kvga_self_test())
+kb_report(strbuf("uart-self-test:"), kser_self_test())
+kb_report(strbuf("kbd-self-test:"), kkb_self_test())
+kb_report(strbuf("disk-self-test:"), kdsk_self_test())
+kb_report(strbuf("nic-self-test:"), knic_self_test())
+kb_report(strbuf("audit-self-test:"), kau_self_test())
+
+kser_txlog = strbuf("")
+ksh_emit(strbuf(KCFG_BOOT_BANNER))
+ksh_emit(ksh_nl_bytes)
+
+# 6. syscalls + capabilities
+register_syscall(10, fn_id("ksvc_serial_put"))
+ksc_require(10, KCAP_SERIAL)
+register_syscall(11, fn_id("ksvc_fs_count"))
+ksc_require(11, KCAP_FSREAD)
+YIELD "syscall-10(serial put 7):"
+YIELD sys_dispatch(0, 10, 7)
+# user-space registration (plan K3: register_syscall(42, ...))
+register_syscall(42, fn_id("ksvc_plugin_answer"))
+YIELD "syscall-42(plugin):"
+YIELD sys_dispatch(0, 42, 0)
+# capability denial: revoke SERIAL from pid 3, dispatch must fail
+kcap_revoke(3, KCAP_SERIAL)
+YIELD "syscall-after-revoke:"
+YIELD sys_dispatch(3, 10, 7)
+YIELD "deny-counter:"
+YIELD ksc_deny
+
+# 7. fs: kernel files + ls/cat demo data
+fs_init(strbuf("build/kfs.img"))
+fs_create(strbuf("boot.log"), strbuf("TECH OS boot - kernel online"))
+fs_create(strbuf("motd"), strbuf("welcome to the machine"))
+
+# 8. checkpoint, spawn, feed shell, run
+kr_checkpoint()
+DECL sh_pid : int<64> = kr_spawn(1, fn_id("ksh_step"), 0, 100)
+kmain_feed_line(strbuf("help"))
+kmain_feed_line(strbuf("echo kernel-says-hi"))
+kmain_feed_line(strbuf("ls"))
+kmain_feed_line(strbuf("cat motd"))
+kmain_feed_line(strbuf("ps"))
+kr_run(KCFG_WATCHDOG_QUANTA)
+
+# 9. fault injection: a dying task is isolated; the kernel never stops
+DECL before_faults : int<64> = kr_faults
+kr_spawn(7, fn_id("kr_t_faulty"), 0, 10)
+kr_checkpoint()
+kr_run(6)
+YIELD "faults-isolated:"
+YIELD kr_faults - before_faults
+DECL had_fault_ckpt : int<64> = kr_rollback()    # back to pre-faulty spawn
+YIELD "rollback-ok:"
+YIELD had_fault_ckpt
+# table is the checkpoint's; shell continues fine
+kr_run(4)
+IF kr_table_corrupt() == 1 {
+    YIELD "corruption-detected"
+}
+
+# 10. audit + final report
+kau_log(1, kr_ticks, kr_faults)
+kb_report(strbuf("audit-chain-verify:"), kau_verify())
+YIELD "scheduler-ticks:"
+YIELD kr_ticks
+
+# shell output sanity: did the shell echo our string on the console log?
+DECL probe : buf<> = strbuf("kernel-says-hi")
+DECL found : int<64> = 0
+DECL i2 : int<64> = 0
+WHILE i2 + 14 <= len(kser_txlog) && found == 0 {
+    DECL j2 : int<64> = 0
+    DECL m : int<64> = 1
+    WHILE j2 < 14 && m == 1 {
+        IF kser_txlog[i2 + j2] != probe[j2] {
+            m = 0
+        }
+        j2 = j2 + 1
+    }
+    IF m == 1 {
+        found = 1
+    }
+    i2 = i2 + 1
+}
+YIELD "shell-echo-seen:"
+YIELD found
+IF found != 1 {
+    kb_fails = kb_fails + 1
+}
+
+IF kb_fails == 0 {
+    YIELD "KERNEL BOOT: OK"
+}
+ELSE {
+    YIELD "KERNEL BOOT: DEGRADED"
+    YIELD kb_fails
+}

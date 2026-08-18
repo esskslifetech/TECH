@@ -1,0 +1,137 @@
+# kernel/manifest.tech — K1/K4: module registry, dependency resolution,
+# hash integrity (plan: "verify sha256 -> load -> self_test -> init").
+#
+# The module table is compiled-in data (module names + after-deps); the
+# expected SHA-256 of each module's loaded BYTES is recorded at first boot
+# and persisted to the journal FS — trust-on-first-use, then verified
+# every boot. A tampered module is rejected (disabled, not fatal: K2).
+#
+# Dependency resolution: iterative topological sort by "after" constraints.
+
+DECL KMF_MAX : int<64> = 16
+DECL kmf_names : buf<> = strbuf("")          # packed NUL-separated
+DECL kmf_noff : buf<128, int<64>> = null
+DECL kmf_nlen : buf<128, int<64>> = null
+DECL kmf_after : buf<128, int<64>> = null    # dep mask (bit per module idx)
+DECL kmf_state : buf<128, int<64>> = null    # 0 unloaded 1 loaded 2 failed
+DECL kmf_n : int<64> = 0
+DECL kmf_order : buf<128, int<64>> = null    # resolved load order
+DECL kmf_norder : int<64> = 0
+
+FUNC kmf_define(name : buf<>, after_mask : int<64>) {
+    kmf_noff[kmf_n] = len(kmf_names)
+    kmf_nlen[kmf_n] = len(name)
+    DECL j : int<64> = 0
+    WHILE j < len(name) {
+        kmf_names[len(kmf_names)] = name[j]
+        j = j + 1
+    }
+    kmf_names[len(kmf_names)] = 0
+    kmf_after[kmf_n] = after_mask
+    kmf_state[kmf_n] = 0
+    kmf_n = kmf_n + 1
+}
+
+FUNC kmf_done_mask(mask : int<64>) : int<64> {   # all bits' modules loaded?
+    DECL i : int<64> = 0
+    WHILE i < kmf_n {
+        IF (mask >> i) & 1 == 1 {
+            IF kmf_state[i] != 1 {
+                RETURN 0
+            }
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# resolve -> appends kmf_order (indices); cycles mark survivors failed
+FUNC kmf_resolve() : int<64> {
+    kmf_norder = 0
+    DECL progress : int<64> = 1
+    WHILE progress == 1 {
+        progress = 0
+        DECL i : int<64> = 0
+        WHILE i < kmf_n {
+            IF kmf_state[i] == 0 && kmf_done_mask(kmf_after[i]) == 1 {
+                kmf_state[i] = 1
+                kmf_order[kmf_norder] = i
+                kmf_norder = kmf_norder + 1
+                progress = 1
+            }
+            i = i + 1
+        }
+    }
+    DECL i2 : int<64> = 0
+    WHILE i2 < kmf_n {
+        IF kmf_state[i2] == 0 {
+            kmf_state[i2] = 2                 # unresolvable (cycle)
+        }
+        i2 = i2 + 1
+    }
+    RETURN kmf_norder
+}
+
+# integrity: expected-hash table persisted as text lines "<hex64> name"
+DECL kmf_digits : buf<192, int<64>> = null
+DECL kmf_hex : buf<> = strbuf("0123456789abcdef")
+
+FUNC kmf_hash_hex(digest : buf<>, out : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < 32 {
+        DECL b : int<64> = digest[i]
+        out[len(out)] = kmf_hex[(b >> 4) & 15]
+        out[len(out)] = kmf_hex[b & 15]
+        i = i + 1
+    }
+}
+
+# kmf_verify(path): sha256 of the file's bytes vs expected hex in the
+# trust table -> 1 ok, 0 tampered/absent-from-table
+FUNC kmf_verify(buf_of_bytes : buf<>, expected_hex : buf<>) : int<64> {
+    DECL d : buf<> = sha256(buf_of_bytes)
+    DECL got : buf<> = strbuf("")
+    kmf_hash_hex(d, got)
+    IF len(got) != len(expected_hex) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < len(got) {
+        IF got[i] != expected_hex[i] {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+FUNC kmf_self_test() : int<64> {
+    # dependencies: vga(uart) shell(vga,uart)
+    kmf_n = 0
+    kmf_define(strbuf("uart"), 0)
+    kmf_define(strbuf("vga"), 1)              # after module 0
+    kmf_define(strbuf("shell"), 6)            # after modules 1|2
+    DECL n : int<64> = kmf_resolve()
+    IF n != 3 {
+        RETURN 0
+    }
+    IF kmf_order[0] != 0 {
+        RETURN 0                            # uart first
+    }
+    IF kmf_order[2] != 2 {
+        RETURN 0                            # shell last
+    }
+    # integrity round-trip
+    DECL body : buf<> = strbuf("module-bytes-v1")
+    DECL d : buf<> = sha256(body)
+    DECL hex : buf<> = strbuf("")
+    kmf_hash_hex(d, hex)
+    IF kmf_verify(body, hex) != 1 {
+        RETURN 0
+    }
+    DECL forged : buf<> = strbuf("module-bytes-EVIL")
+    IF kmf_verify(forged, hex) != 0 {
+        RETURN 0                            # tamper must be rejected
+    }
+    RETURN 1
+}

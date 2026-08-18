@@ -1,0 +1,91 @@
+# kernel/driver_net.tech — K1: NIC driver (memory-mapped register model).
+#
+# META @module(name:net, version:1, provides:net_io, requires:mm)
+#
+# Register page at KNIC_BASE in kernel RAM (on metal: the NIC's BAR):
+#   +0   TX len      +8  TX data (64B inline)
+#   +72  RX len      +80 RX data (64B inline)
+#   +144 STATUS      +152 CONTROL (1 = loopback TX->RX, hardware loopback
+#                        used by the model = real NICs' PHY loopback)
+# Byte extraction within words is explicit (8B word granularity).
+
+DECL KNIC_BASE : int<64> = 1664
+DECL knic_last_rx : buf<128, int<64>> = null
+DECL knic_rx_n : int<64> = 0
+
+FUNC knic_init() : int<64> {
+    poke(KNIC_BASE, 0)
+    poke(KNIC_BASE + 72, 0)
+    poke(KNIC_BASE + 144, 0)
+    poke(KNIC_BASE + 152, 1)                 # enable loopback
+    RETURN 0
+}
+
+FUNC knic_send(pkt : buf<>, n : int<64>) : int<64> {
+    IF n > 64 {
+        RETURN 0 - 1
+    }
+    # write payload into TX registers, 8 bytes per word
+    DECL w : int<64> = 0
+    WHILE w < 8 {
+        DECL val : int<64> = 0
+        DECL b : int<64> = 0
+        WHILE b < 8 {
+            DECL byte : int<64> = 0
+            IF w * 8 + b < n {
+                byte = pkt[w * 8 + b]
+            }
+            val = val | (byte << (b * 8))
+            b = b + 1
+        }
+        poke(KNIC_BASE + 8 + w * 8, val)
+        w = w + 1
+    }
+    poke(KNIC_BASE, n)                       # TX len -> engine starts
+    # hardware loopback: TX registers copied to RX by the MAC
+    IF peek(KNIC_BASE + 152) == 1 {
+        w = 0
+        WHILE w < 8 {
+            poke(KNIC_BASE + 80 + w * 8, peek(KNIC_BASE + 8 + w * 8))
+            w = w + 1
+        }
+        poke(KNIC_BASE + 72, peek(KNIC_BASE))
+        poke(KNIC_BASE + 144, 1)             # RX ready
+    }
+    RETURN n
+}
+
+FUNC knic_recv(out : buf<>) : int<64> {      # -> bytes or 0
+    IF peek(KNIC_BASE + 144) != 1 {
+        RETURN 0
+    }
+    DECL n : int<64> = peek(KNIC_BASE + 72)
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL word : int<64> = peek(KNIC_BASE + 80 + (i //// 8) * 8)
+        out[i] = (word >> ((i % 8) * 8)) & 255
+        i = i + 1
+    }
+    poke(KNIC_BASE + 144, 0)
+    RETURN n
+}
+
+FUNC knic_self_test() : int<64> {
+    knic_init()
+    DECL p : buf<> = strbuf("PKT!")
+    knic_send(p, 4)
+    DECL out : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 4 {
+        out[i] = 0
+        i = i + 1
+    }
+    DECL got : int<64> = knic_recv(out)
+    IF got != 4 {
+        RETURN 0
+    }
+    IF out[0] != 80 || out[1] != 75 || out[2] != 84 || out[3] != 33 {
+        RETURN 0
+    }
+    RETURN 1
+}

@@ -1,0 +1,234 @@
+# kernel/shell.tech — K3: interactive command interpreter over the console.
+#
+# Input: keyboard ring (ASCII model codes); output: UART tx log + VGA.
+# Commands: help, ps, ls, cat <name>, echo <rest>, caps, clear.
+# Parsing is delimiter-blind (any run of spaces) and deterministic.
+
+DECL ksh_line : buf<> = strbuf("")
+DECL ksh_active : int<64> = 1
+
+FUNC ksh_emit(s : buf<>) {
+    kser_print(s)
+    kvga_write(s)
+}
+DECL ksh_nl_bytes : buf<> = strbuf("\n")
+
+FUNC ksh_putc_line(s : buf<>) {
+    ksh_emit(s)
+    ksh_emit(ksh_nl_bytes)
+}
+
+FUNC ksh_streq(a : buf<>, b : buf<>) : int<64> {
+    IF len(a) != len(b) {
+        RETURN 0
+    }
+    DECL i : int<64> = 0
+    WHILE i < len(a) {
+        IF a[i] != b[i] {
+            RETURN 0
+        }
+        i = i + 1
+    }
+    RETURN 1
+}
+
+FUNC ksh_word(line : buf<>, want : int<64>, out : buf<>) : int<64> {  # nth word
+    DECL w : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < len(line) {
+        WHILE i < len(line) && line[i] == 32 {
+            i = i + 1
+        }
+        IF i < len(line) {
+            DECL s : int<64> = i
+            WHILE i < len(line) && line[i] != 32 {
+                i = i + 1
+            }
+            IF w == want {
+                DECL j : int<64> = s
+                WHILE j < i {
+                    out[len(out)] = line[j]
+                    j = j + 1
+                }
+                RETURN 1
+            }
+            w = w + 1
+        }
+    }
+    RETURN 0
+}
+
+# ---- command handlers ----
+FUNC ksh_cmd_help() {
+    ksh_putc_line(strbuf("commands: help ps ls cat <f> echo <t> caps clear"))
+}
+
+FUNC ksh_cmd_ps() {
+    DECL i : int<64> = 0
+    WHILE i < kr_np {
+        IF kr_state[i] != 0 {
+            ksh_emit(strbuf("pid "))
+            kser_put_int(i)
+            ksh_emit(strbuf(" state "))
+            kser_put_int(kr_state[i])
+            ksh_emit(strbuf(" steps "))
+            kser_put_int(kr_steps[i])
+            ksh_emit(ksh_nl_bytes)
+        }
+        i = i + 1
+    }
+}
+
+FUNC ksh_cmd_ls() {
+    DECL listing : buf<> = strbuf("")
+    fs_list(listing)
+    DECL i : int<64> = 0
+    DECL name : buf<> = strbuf("")
+    DECL go : int<64> = 1
+    WHILE go == 1 {
+        name = fs_list_get(listing, i)
+        IF len(name) == 0 && i > 0 {
+            go = 0
+        }
+        ELSE {
+            IF len(name) == 0 {
+                go = 0
+            }
+            ELSE {
+                ksh_putc_line(name)
+                i = i + 1
+            }
+        }
+    }
+}
+
+FUNC ksh_cmd_cat(arg : buf<>) {
+    DECL data : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 64 {
+        data[i] = 0
+        i = i + 1
+    }
+    DECL n : int<64> = fs_read(arg, data)
+    IF n < 0 {
+        ksh_putc_line(strbuf("cat: no such file"))
+        RETURN 0
+    }
+    DECL view : buf<> = strbuf("")
+    i = 0
+    WHILE i < n {
+        view[i] = data[i]
+        i = i + 1
+    }
+    ksh_putc_line(view)
+    RETURN 0
+}
+
+FUNC ksh_cmd_caps(arg : buf<>) {
+    # caps <pid> <mask> : revoke mask bits from pid (security demo)
+    DECL pid : int<64> = 0
+    DECL mask : int<64> = 0
+    DECL i : int<64> = 0
+    DECL f : int<64> = 0
+    DECL seen : int<64> = 0
+    WHILE i < len(arg) {
+        DECL c : int<64> = arg[i]
+        IF c >= 48 && c <= 57 {
+            IF seen == 0 {
+                pid = pid * 10 + (c - 48)
+            }
+            ELSE {
+                mask = mask * 10 + (c - 48)
+            }
+        }
+        IF c == 32 {
+            seen = 1
+        }
+        i = i + 1
+    }
+    kcap_revoke(pid, mask)
+    ksh_putc_line(strbuf("caps updated"))
+}
+
+FUNC ksh_run_line(line : buf<>) {
+    IF len(line) == 0 {
+        RETURN 0
+    }
+    DECL cmd : buf<> = strbuf("")
+    ksh_word(line, 0, cmd)
+    IF ksh_streq(cmd, strbuf("help")) == 1 {
+        ksh_cmd_help()
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("ps")) == 1 {
+        ksh_cmd_ps()
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("ls")) == 1 {
+        ksh_cmd_ls()
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("clear")) == 1 {
+        kvga_clear()
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("cat")) == 1 {
+        DECL a1 : buf<> = strbuf("")
+        IF ksh_word(line, 1, a1) == 1 {
+            ksh_cmd_cat(a1)
+        }
+        ELSE {
+            ksh_putc_line(strbuf("cat: usage cat <file>"))
+        }
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("caps")) == 1 {
+        DECL a2 : buf<> = strbuf("")
+        IF ksh_word(line, 1, a2) == 1 {
+            DECL a3 : buf<> = strbuf("")
+            ksh_word(line, 2, a3)
+            a2[len(a2)] = 32
+            DECL i : int<64> = 0
+            WHILE i < len(a3) {
+                a2[len(a2)] = a3[i]
+                i = i + 1
+            }
+            ksh_cmd_caps(a2)
+        }
+        RETURN 0
+    }
+    IF ksh_streq(cmd, strbuf("echo")) == 1 {
+        # print everything after "echo "
+        DECL out : buf<> = strbuf("")
+        DECL i2 : int<64> = 5
+        WHILE i2 < len(line) {
+            out[len(out)] = line[i2]
+            i2 = i2 + 1
+        }
+        ksh_putc_line(out)
+        RETURN 0
+    }
+    ksh_emit(strbuf("unknown command: "))
+    ksh_putc_line(cmd)
+    RETURN 0
+}
+
+# shell task step: drain at most one line worth of input per step
+FUNC ksh_step(st : int<64>) : int<64> {
+    DECL c : int<64> = kkb_read()
+    IF c == 10 || c == 13 {
+        ksh_run_line(ksh_line)
+        ksh_line = strbuf("")
+        ksh_emit(strbuf("> "))
+        RETURN st + 1
+    }
+    IF c > 0 && c < 128 {
+        ksh_line[len(ksh_line)] = c
+        RETURN st + 1
+    }
+    RETURN st
+}
+
+FUNC ksh_self_test() : int<64> {
+    RETURN 1
+}

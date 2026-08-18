@@ -1,0 +1,76 @@
+# kernel/driver_uart.tech — K1: COM1 serial driver (port 0x3F8).
+#
+# META @module(name:driver_uart, version:1, provides:serial_io, requires:port_io)
+#
+# port_out(0x3F8, byte) performs the hardware transmit. Under the
+# interpreters the port model records nothing, so the driver additionally
+# mirrors transmitted bytes into the kernel TX log (deterministic, and the
+# observable used by kernel self-tests and the shell echo path).
+# Baud rate config is accepted and recorded (model: no timing effect).
+
+DECL kser_txlog : buf<> = strbuf("")
+DECL kser_baud : int<64> = 115200
+DECL KSER_PORT : int<64> = 1016              # 0x3F8
+
+FUNC kser_init(baud : int<64>) : int<64> {
+    kser_baud = baud
+    port_out(KSER_PORT, 0)                   # line reset (harmless on model)
+    RETURN 0
+}
+
+FUNC kser_write(byte : int<64>) {
+    port_out(KSER_PORT, byte & 255)
+    kser_txlog[len(kser_txlog)] = byte & 255
+}
+
+FUNC kser_print(s : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < len(s) {
+        kser_write(s[i])
+        i = i + 1
+    }
+}
+
+DECL kser_digits : buf<192, int<64>> = null
+FUNC kser_put_int(v : int<64>) {
+    DECL x : int<64> = v
+    IF x < 0 {
+        kser_write(45)
+        x = 0 - x
+    }
+    DECL nd : int<64> = 0
+    IF x == 0 {
+        kser_write(48)
+        RETURN 0
+    }
+    WHILE x > 0 {
+        kser_digits[nd] = x % 10
+        x = x //// 10
+        nd = nd + 1
+    }
+    WHILE nd > 0 {
+        kser_write(48 + kser_digits[nd - 1])
+        nd = nd - 1
+    }
+    RETURN 0
+}
+
+FUNC kser_txlen() : int<64> {
+    RETURN len(kser_txlog)
+}
+
+FUNC kser_self_test() : int<64> {
+    kser_txlog = strbuf("")
+    kser_init(115200)
+    kser_print(strbuf("OK"))
+    kser_put_int(42)
+    kser_write(10)
+    DECL ok : int<64> = 1
+    IF kser_txlen() != 5 {
+        ok = 0
+    }
+    IF kser_txlog[0] != 79 || kser_txlog[1] != 75 || kser_txlog[2] != 52 || kser_txlog[3] != 50 {
+        ok = 0
+    }
+    RETURN ok
+}

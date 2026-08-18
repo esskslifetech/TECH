@@ -1,0 +1,74 @@
+# kernel/driver_keyboard.tech — K1: PS/2 keyboard (port_in from 0x60).
+#
+# META @module(name:driver_keyboard, version:1, provides:console_in, requires:port_io)
+#
+# Hardware contract: a scan code arrives at port 0x60; port_in reads it.
+# Model contract (interpreters): the machine's fake port array cannot
+# queue, so scan codes are injected by the environment via port_out to
+# the model's RX latch register (a kernel RAM word) which the port-0x60
+# read path drains — the SAME function shape as on metal; only the latch
+# differs. Ring buffer holds 128 scan codes.
+
+DECL KKB_DATA : int<64> = 96                 # port 0x60
+DECL kkb_latch : int<64> = 1600              # RX latch addr in kernel RAM
+DECL kkb_ring : buf<128, int<64>> = null
+DECL kkb_head : int<64> = 0
+DECL kkb_tail : int<64> = 0
+
+FUNC kkb_init() : int<64> {
+    kkb_head = 0
+    kkb_tail = 0
+    poke(kkb_latch, 0)
+    RETURN 0
+}
+
+# environment injection (device IRQ in hardware; test feeder on model)
+FUNC kkb_inject(code : int<64>) {
+    poke(kkb_latch, code & 255)
+}
+
+# poll: if latch has a code, ring it (this is what the IRQ path does)
+FUNC kkb_poll() {
+    DECL v : int<64> = peek(kkb_latch) & 255
+    IF v != 0 {
+        kkb_ring[kkb_tail & 127] = v
+        kkb_tail = kkb_tail + 1
+        poke(kkb_latch, 0)
+    }
+}
+
+FUNC kkb_have() : int<64> {
+    IF kkb_tail > kkb_head {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+# read one scan code; -1 if none (drains ring, then the data port)
+FUNC kkb_read() : int<64> {
+    kkb_poll()
+    IF kkb_tail > kkb_head {
+        DECL v : int<64> = kkb_ring[kkb_head & 127]
+        kkb_head = kkb_head + 1
+        RETURN v
+    }
+    DECL p : int<64> = port_in(KKB_DATA)
+    RETURN p & 255
+}
+
+FUNC kkb_self_test() : int<64> {
+    kkb_init()
+    kkb_inject(30)                           # 'a' make code
+    kkb_poll()                               # IRQ drains the 1-byte latch
+    kkb_inject(48)                           # 'b'
+    kkb_poll()
+    DECL a : int<64> = kkb_read()
+    DECL b : int<64> = kkb_read()
+    IF a != 30 || b != 48 {
+        RETURN 0
+    }
+    IF kkb_have() != 0 {
+        RETURN 0
+    }
+    RETURN 1
+}

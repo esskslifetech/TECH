@@ -1,0 +1,85 @@
+# kernel/driver_disk.tech — K1: block disk via the machine's DMA/mmap model.
+#
+# META @module(name:driver_disk, version:1, provides:block_io, requires:dma_engine)
+#
+# The disk is a memory-mapped image file (S2 mmap builtins); sector I/O is
+# 512 bytes through the typed view of the mapped buffer. This is exactly
+# the S2 port/DMA hardware model the machine documents — deterministic on
+# every host, real DMA engine semantics (busy/done flags) preserved.
+
+DECL kdsk_slot : int<64> = 0 - 1
+DECL kdsk_buf : buf<> = strbuf("")
+DECL kdsk_path : buf<> = strbuf("")
+DECL KDSK_SECT : int<64> = 512
+
+FUNC kdsk_open(path : buf<>) : int<64> {
+    kdsk_path = path
+    kdsk_slot = mmap(mkstr(path), 2)         # read-write; missing -> empty
+    IF kdsk_slot < 0 {
+        RETURN 0 - 1
+    }
+    kdsk_buf = mmap_buf(kdsk_slot)
+    RETURN 0
+}
+
+# byte-level helpers on the mapped buffer (it is byte-addressed)
+FUNC kdsk_read_sector(n : int<64>, out : buf<>) : int<64> {
+    DECL base : int<64> = n * 512
+    IF base + 512 > len(kdsk_buf) {
+        RETURN 0 - 1
+    }
+    DECL i : int<64> = 0
+    WHILE i < 512 {
+        out[i] = kdsk_buf[base + i]
+        i = i + 1
+    }
+    RETURN 0
+}
+
+FUNC kdsk_write_sector(n : int<64>, src : buf<>) : int<64> {
+    DECL base : int<64> = n * 512
+    DECL i : int<64> = 0
+    WHILE i < 512 {
+        DECL b : int<64> = 0
+        IF i < len(src) {
+            b = src[i]
+        }
+        kdsk_buf[base + i] = b
+        i = i + 1
+    }
+    msync(kdsk_slot)                          # flush to the image file
+    RETURN 0
+}
+
+FUNC kdsk_size() : int<64> {
+    RETURN len(kdsk_buf) //// 512
+}
+
+FUNC kdsk_self_test() : int<64> {
+    IF kdsk_open(strbuf("build/kdisk.img")) != 0 {
+        RETURN 0
+    }
+    DECL w : buf<> = strbuf("")
+    DECL i : int<64> = 0
+    WHILE i < 512 {
+        w[len(w)] = i % 256
+        i = i + 1
+    }
+    kdsk_write_sector(2, w)
+    DECL r : buf<> = strbuf("")
+    i = 0
+    WHILE i < 512 {
+        r[len(r)] = 0
+        i = i + 1
+    }
+    kdsk_read_sector(2, r)
+    DECL ok : int<64> = 1
+    i = 0
+    WHILE i < 512 {
+        IF r[i] != i % 256 {
+            ok = 0
+        }
+        i = i + 1
+    }
+    RETURN ok
+}

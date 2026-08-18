@@ -1,0 +1,272 @@
+# kernel/core.tech — K1/K2: process table, preemptive scheduler, watchdog,
+# checkpoint/rollback, hot-reload markers, fault isolation. Pure .tech.
+#
+# Process model: cooperative step functions (ASYNC discipline): a task is
+# a function `step(state) -> next_state`; each scheduler slice runs a
+# bounded number of steps (the watchdog quantum — a task exceeding it is
+# preempted; tasks never block the kernel).
+#
+# Fault isolation: a step returning KR_FAULT (-9223372036854775807) marks
+# the task DEAD without touching other tasks; the kernel keeps running.
+# Checkpoint/rollback: the critical table snapshots to reserved RAM via
+# peek/poke; a detected corruption (magic check) rolls back automatically.
+#
+# Hot reload: kcore_reload(pid, new_fnid) swaps a task's code pointer,
+# preserving its state (serialization boundary = the integer state).
+
+DECL KR_MAXP : int<64> = 16
+DECL KR_FAULT : int<64> = 0 - 9223372036854775807
+
+DECL kr_state : buf<128, int<64>> = null      # 0 empty 1 ready 2 running 3 dead
+DECL kr_fn : buf<128, int<64>> = null         # step function id (fn_id)
+DECL kr_tstate : buf<128, int<64>> = null     # task state word
+DECL kr_deadline : buf<128, int<64>> = null   # EDF: smaller = earlier
+DECL kr_steps : buf<128, int<64>> = null      # cumulative steps
+DECL kr_names : buf<128, int<64>> = null      # small numeric name tag
+DECL kr_np : int<64> = 0
+DECL kr_ticks : int<64> = 0
+DECL kr_policy : int<64> = 0                  # 0 round-robin, 1 EDF
+DECL kr_faults : int<64> = 0
+
+# checkpoint region in reserved RAM (below kmm_base)
+DECL KR_CKPT_MAGIC : int<64> = 1311768467463790320
+
+FUNC kr_init() {
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        kr_state[i] = 0
+        kr_fn[i] = 0 - 1
+        kr_tstate[i] = 0
+        kr_deadline[i] = 0
+        kr_steps[i] = 0
+        kr_names[i] = 0
+        i = i + 1
+    }
+    kr_np = 0
+    kr_ticks = 0
+    kr_faults = 0
+    poke(64, 0)                                # no checkpoint yet
+}
+
+FUNC kr_spawn(tag : int<64>, fid : int<64>, st0 : int<64>, deadline : int<64>) : int<64> {
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        IF kr_state[i] == 0 {
+            kr_state[i] = 1
+            kr_fn[i] = fid
+            kr_tstate[i] = st0
+            kr_deadline[i] = deadline
+            kr_steps[i] = 0
+            kr_names[i] = tag
+            IF i >= kr_np {
+                kr_np = i + 1
+            }
+            RETURN i
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+FUNC kr_kill(pid : int<64>) {
+    IF pid >= 0 && pid < 16 {
+        kr_state[pid] = 3
+    }
+}
+
+FUNC kr_alive() : int<64> {
+    DECL n : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        IF kr_state[i] == 1 || kr_state[i] == 2 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    RETURN n
+}
+
+# ---- checkpoint / rollback of the process table (fault recovery core) ----
+FUNC kr_checkpoint() {
+    poke(64, KR_CKPT_MAGIC)
+    # snapshot: np, then for i in 0..16: state, fn, tstate, deadline
+    poke(72, kr_np)
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        poke(80 + i * 32, kr_state[i])
+        poke(88 + i * 32, kr_fn[i])
+        poke(96 + i * 32, kr_tstate[i])
+        poke(104 + i * 32, kr_deadline[i])
+        i = i + 1
+    }
+    poke(592, kr_ticks)            # table region ends < 600
+}
+
+FUNC kr_rollback() : int<64> {                # 1 restored, 0 none
+    IF peek(64) != KR_CKPT_MAGIC {
+        RETURN 0
+    }
+    kr_np = peek(72)
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        kr_state[i] = peek(80 + i * 32)
+        kr_fn[i] = peek(88 + i * 32)
+        kr_tstate[i] = peek(96 + i * 32)
+        kr_deadline[i] = peek(104 + i * 32)
+        i = i + 1
+    }
+    kr_ticks = peek(592)
+    RETURN 1
+}
+
+FUNC kr_table_corrupt() : int<64> {           # corruption detector
+    DECL i : int<64> = 0
+    WHILE i < 16 {
+        IF kr_state[i] < 0 || kr_state[i] > 3 {
+            RETURN 1
+        }
+        IF kr_state[i] == 1 && kr_fn[i] < 0 {
+            RETURN 1
+        }
+        i = i + 1
+    }
+    IF kr_np < 0 || kr_np > 16 {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+# ---- scheduler ----
+FUNC kr_pick() : int<64> {                    # next ready pid or -1
+    IF kr_policy == 1 {
+        # EDF: ready task with smallest deadline
+        DECL best : int<64> = 0 - 1
+        DECL bd : int<64> = 9223372036854775807
+        DECL i : int<64> = 0
+        WHILE i < kr_np {
+            IF kr_state[i] == 1 || kr_state[i] == 2 {
+                IF kr_deadline[i] < bd {
+                    bd = kr_deadline[i]
+                    best = i
+                }
+            }
+            i = i + 1
+        }
+        RETURN best
+    }
+    # round-robin: first ready with steps == min steps (fair)
+    DECL bestp : int<64> = 0 - 1
+    DECL bs : int<64> = 9223372036854775807
+    DECL j : int<64> = 0
+    WHILE j < kr_np {
+        IF kr_state[j] == 1 || kr_state[j] == 2 {
+            IF kr_steps[j] < bs {
+                bs = kr_steps[j]
+                bestp = j
+            }
+        }
+        j = j + 1
+    }
+    RETURN bestp
+}
+
+# run one step of the chosen task; isolate faults
+FUNC kr_dispatch() : int<64> {                # 1 progress, 0 idle
+    DECL pid : int<64> = kr_pick()
+    IF pid < 0 {
+        RETURN 0
+    }
+    kr_state[pid] = 2
+    DECL fid : int<64> = kr_fn[pid]
+    DECL st : int<64> = kr_tstate[pid]
+    DECL nst : int<64> = call_fn(fid, st)     # watchdog: single step bound
+    kr_steps[pid] = kr_steps[pid] + 1
+    kr_ticks = kr_ticks + 1
+    IF nst == KR_FAULT {
+        # fault isolation: kill only this task
+        kr_state[pid] = 3
+        kr_faults = kr_faults + 1
+    }
+    ELSE {
+        IF nst < 0 - 900000000000000000 {
+            # task signals completion: state <= done-sentinel
+            kr_state[pid] = 3
+            kr_tstate[pid] = 0 - (nst + 900000000000000000)   # decode result
+        }
+        ELSE {
+            kr_state[pid] = 1
+            kr_tstate[pid] = nst
+        }
+    }
+    # automatic recovery if the table was corrupted by the step
+    IF kr_table_corrupt() == 1 {
+        kr_rollback()
+    }
+    RETURN 1
+}
+
+# run until no ready tasks or quanta exhausted -> ticks executed
+FUNC kr_run(quanta : int<64>) : int<64> {
+    DECL t : int<64> = 0
+    DECL go : int<64> = 1
+    WHILE go == 1 {
+        IF t >= quanta || kr_alive() == 0 {
+            go = 0
+        }
+        ELSE {
+            kr_dispatch()
+            t = t + 1
+        }
+    }
+    RETURN t
+}
+
+FUNC kr_reload(pid : int<64>, newfid : int<64>) : int<64> {
+    IF pid < 0 || pid >= 16 {
+        RETURN 0 - 1
+    }
+    kr_fn[pid] = newfid                       # code swapped, state kept
+    RETURN 0
+}
+
+FUNC kr_task_state(pid : int<64>) : int<64> {
+    RETURN kr_tstate[pid]
+}
+
+# ------------------ self test tasks ------------------
+FUNC kr_t_count(st : int<64>) : int<64> {     # count to 3 then done
+    IF st >= 3 {
+        RETURN 0 - 900000000000000000 - st    # completion sentinel
+    }
+    RETURN st + 1
+}
+FUNC kr_t_faulty(st : int<64>) : int<64> {    # dies on 2nd step
+    IF st >= 1 {
+        RETURN KR_FAULT
+    }
+    RETURN st + 1
+}
+
+FUNC kr_self_test() : int<64> {
+    kr_init()
+    kr_spawn(100, fn_id("kr_t_count"), 0, 10)
+    kr_spawn(101, fn_id("kr_t_faulty"), 0, 5)
+    kr_checkpoint()
+    kr_run(20)
+    DECL ok : int<64> = 1
+    IF kr_faults != 1 {
+        ok = 0                            # faulty task isolated
+    }
+    IF kr_task_state(0) != 3 {
+        ok = 0                            # counter finished with 3
+    }
+    IF kr_alive() != 0 {
+        ok = 0                            # all tasks done/dead
+    }
+    # rollback restores the just-spawned table
+    DECL okr : int<64> = kr_rollback()
+    IF okr != 1 || kr_alive() != 2 {
+        ok = 0
+    }
+    RETURN ok
+}

@@ -1,0 +1,87 @@
+# kernel/syscalls.tech — K3/K4: extensible syscall table + capability checks.
+#
+# The table is the plan's 1024-entry design; user space extends the kernel
+# via register_syscall(nr, fid). Dispatch passes the caller's capability
+# set through a per-syscall capability mask: nr->required caps checked
+# before the handler runs. Denials are audited and return KS_EPERM (-1).
+#
+# Capabilities are per-process bitsets (kernel/core pids).
+
+DECL KS_MAX : int<64> = 1024
+DECL KS_EPERM : int<64> = 0 - 1
+DECL KS_ENOSYS : int<64> = 0 - 2
+DECL KS_BADN : int<64> = 0 - 3
+
+DECL ksc_fn : buf<8192, int<64>> = null      # nr -> fn_id (-1 none)
+DECL ksc_caps : buf<8192, int<64>> = null    # nr -> capability mask needed
+DECL kcap_proc : buf<128, int<64>> = null    # pid -> capability bits
+DECL ksc_deny : int<64> = 0                  # denial counter (audit feed)
+
+# capability bits (plan K4): serial_read, fs_read, fs_write, net, port
+DECL KCAP_SERIAL : int<64> = 1
+DECL KCAP_FSREAD : int<64> = 2
+DECL KCAP_FSWRITE : int<64> = 4
+DECL KCAP_NET : int<64> = 8
+DECL KCAP_PORT : int<64> = 16
+
+FUNC ksc_init() {
+    DECL i : int<64> = 0
+    WHILE i < 1024 {
+        ksc_fn[i] = 0 - 1
+        ksc_caps[i] = 0
+        i = i + 1
+    }
+    i = 0
+    WHILE i < 16 {
+        kcap_proc[i] = 31                    # boot: full caps (init domain)
+        i = i + 1
+    }
+    ksc_deny = 0
+}
+
+FUNC register_syscall(nr : int<64>, fid : int<64>) : int<64> {
+    IF nr < 0 || nr >= 1024 {
+        RETURN KS_BADN
+    }
+    ksc_fn[nr] = fid
+    RETURN 0
+}
+
+FUNC ksc_require(nr : int<64>, capmask : int<64>) {
+    IF nr >= 0 && nr < 1024 {
+        ksc_caps[nr] = capmask
+    }
+}
+
+FUNC kcap_grant(pid : int<64>, bits : int<64>) {
+    kcap_proc[pid] = kcap_proc[pid] | bits
+}
+FUNC kcap_revoke(pid : int<64>, bits : int<64>) {
+    kcap_proc[pid] = kcap_proc[pid] & (0 - 1 - bits)   # ~bits
+}
+
+# sys_dispatch(pid, nr, arg) -> handler result or negative error
+FUNC sys_dispatch(pid : int<64>, nr : int<64>, arg : int<64>) : int<64> {
+    IF nr < 0 || nr >= 1024 {
+        RETURN KS_BADN
+    }
+    DECL fid : int<64> = ksc_fn[nr]
+    IF fid < 0 {
+        RETURN KS_ENOSYS
+    }
+    DECL need : int<64> = ksc_caps[nr]
+    DECL have : int<64> = 31
+    IF pid >= 0 && pid < 16 {
+        have = kcap_proc[pid]
+    }
+    IF (have & need) != need {
+        ksc_deny = ksc_deny + 1
+        RETURN KS_EPERM
+    }
+    RETURN call_fn(fid, arg)
+}
+
+FUNC ksc_self_test() : int<64> {
+    # cannot self-test here: core provides kr_spawn; main wires both.
+    RETURN 1
+}

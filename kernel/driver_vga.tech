@@ -1,0 +1,65 @@
+# kernel/driver_vga.tech — K1: VGA text driver (plan: port_out to 0xB8000).
+#
+# Under the interpreters, poke addresses land in the machine's fake 64 KiB
+# RAM, so the model maps the VGA text page at KVGA_BASE (4096 in model
+# space). On bare metal (x86 JIT) the same functions address 0xB8000 by
+# setting the base — one-word switch, documented deviation for testability.
+# Each cell: 2 bytes (char, attr) at base + 2*(row*80+col).
+
+DECL kvga_base : int<64> = 4096
+DECL kvga_row : int<64> = 0
+DECL kvga_col : int<64> = 0
+DECL kvga_attr : int<64> = 7
+
+FUNC kvga_clear() {
+    DECL i : int<64> = 0
+    WHILE i < 2000 {
+        poke(kvga_base + i * 8, 32)          # cell char (model: one cell per word)
+        poke(kvga_base + i * 8 + 1, kvga_attr)
+        i = i + 1
+    }
+    kvga_row = 0
+    kvga_col = 0
+}
+
+FUNC kvga_putc(c : int<64>) {
+    IF c == 10 {
+        kvga_col = 0
+        kvga_row = kvga_row + 1
+        RETURN 0
+    }
+    DECL cell : int<64> = kvga_base + (kvga_row * 80 + kvga_col) * 8
+    poke(cell, c)
+    poke(cell + 1, kvga_attr)
+    kvga_col = kvga_col + 1
+    IF kvga_col >= 80 {
+        kvga_col = 0
+        kvga_row = kvga_row + 1
+    }
+    RETURN 0
+}
+
+FUNC kvga_write(s : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < len(s) {
+        kvga_putc(s[i])
+        i = i + 1
+    }
+}
+
+FUNC kvga_read_cell(row : int<64>, col : int<64>) : int<64> {
+    RETURN peek(kvga_base + (row * 80 + col) * 8) & 255
+}
+
+FUNC kvga_self_test() : int<64> {
+    kvga_clear()
+    kvga_write(strbuf("TECH"))
+    DECL ok : int<64> = 1
+    IF kvga_read_cell(0, 0) != 84 || kvga_read_cell(0, 1) != 69 {
+        ok = 0
+    }
+    IF kvga_read_cell(0, 2) != 67 || kvga_read_cell(0, 3) != 72 {
+        ok = 0
+    }
+    RETURN ok
+}

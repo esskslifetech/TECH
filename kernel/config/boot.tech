@@ -1,0 +1,12 @@
+# kernel/config/boot.tech — K3: boot configuration, type-checked .tech.
+#
+# "Configuration via .tech files (not text config): the compiler validates
+# types and units at compile time. No malformed config files." (plan K3)
+
+DECL KCFG_VGA_ENABLED : bool = true
+DECL KCFG_SERIAL_BAUD : int<32> = 115200
+DECL KCFG_SCHEDULER : int<32> = 1          # 0 round_robin, 1 edf
+DECL KCFG_MAX_PROCESSES : int<32> = 16
+DECL KCFG_HEAP_FRAMES : int<32> = 64
+DECL KCFG_BOOT_BANNER : str<utf8> = "TECH OS KERNEL — ESS-KS Life Tech"
+DECL KCFG_WATCHDOG_QUANTA : int<64> = 240

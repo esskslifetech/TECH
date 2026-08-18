@@ -1,0 +1,87 @@
+# kernel/mm.tech — K1: memory manager. Pure .tech; model-safe (peek/poke
+# hit the machine's fake 64 KiB RAM under interpreters, real RAM under the
+# x86 JIT — same code, same semantics).
+#
+# Layout (addresses are absolute machine words-space):
+#   KMM_BASE .. KMM_BASE+256*64   64 frames of 256 bytes (16 KiB heap)
+#
+# A frame bitmap lives IN-KERNEL (not in managed RAM).
+
+DECL kmm_free : buf<64, int<64>> = null        # 1 = free
+DECL kmm_total : int<64> = 64
+DECL kmm_base : int<64> = 2048                 # keep 0..2047 for kernel core
+
+FUNC kmm_init() {
+    DECL i : int<64> = 0
+    WHILE i < kmm_total {
+        kmm_free[i] = 1
+        i = i + 1
+    }
+    # zero the managed region
+    DECL a : int<64> = 0
+    WHILE a < 16384 {
+        poke(kmm_base + a, 0)
+        a = a + 512
+    }
+}
+
+FUNC kmm_alloc() : int<64> {                   # -> absolute addr or -1
+    DECL i : int<64> = 0
+    WHILE i < kmm_total {
+        IF kmm_free[i] == 1 {
+            kmm_free[i] = 0
+            RETURN kmm_base + i * 256
+        }
+        i = i + 1
+    }
+    RETURN 0 - 1
+}
+
+FUNC kmm_freep(addr : int<64>) {
+    DECL f : int<64> = (addr - kmm_base) //// 256
+    IF f >= 0 && f < kmm_total {
+        kmm_free[f] = 1
+    }
+}
+
+FUNC kmm_avail() : int<64> {
+    DECL n : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < kmm_total {
+        n = n + kmm_free[i]
+        i = i + 1
+    }
+    RETURN n
+}
+
+FUNC kmm_self_test() : int<64> {
+    kmm_init()
+    DECL a1 : int<64> = kmm_alloc()
+    DECL a2 : int<64> = kmm_alloc()
+    DECL a3 : int<64> = kmm_alloc()
+    poke(a1, 111)
+    poke(a2, 222)
+    poke(a3 + 8, 333)
+    DECL ok : int<64> = 1
+    IF peek(a1) != 111 || peek(a2) != 222 || peek(a3 + 8) != 333 {
+        ok = 0
+    }
+    IF kmm_avail() != 61 {
+        ok = 0
+    }
+    kmm_freep(a2)
+    IF kmm_avail() != 62 {
+        ok = 0
+    }
+    DECL a4 : int<64> = kmm_alloc()
+    IF a4 != a2 {
+        ok = 0                           # first-free reuse required
+    }
+    kmm_freep(a1)
+    kmm_freep(a3)
+    kmm_freep(a4)
+    IF kmm_avail() != 64 {
+        ok = 0
+    }
+    RETURN ok
+}
