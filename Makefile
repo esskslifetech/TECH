@@ -235,8 +235,8 @@ test-fusebuf: build
 	cmp build/fb_on.out build/fb_sw.out
 	cmp build/fb_on.out build/fb_novb.out
 	@echo "test-fusebuf: default/NOFUSE/SWITCH_ONLY/NOVBUF byte-identical"
-	@python3 tests/expect.py build/fb_on.out 0 0 0 0 0 0 0 -218 0 0 0 0 2056 5
-	@VMDBG=1 $(VM) build/fuse_buf_test.tbc 2>&1 >/dev/null | grep -q "detect_vb: 12" && echo "test-fusebuf: 12 elementwise sites auto-detected"
+	@python3 tests/expect.py build/fb_on.out 0 0 0 0 0 0 0 -218 0 0 0 0 2056 5 0 0 0 0 0 0 1 0 0 0 0 0
+	@VMDBG=1 $(VM) build/fuse_buf_test.tbc 2>&1 >/dev/null | grep -q "detect_vb: 23" && echo "test-fusebuf: 23 elementwise sites auto-detected (8x86 3x87 2x88 8x89 2x90)"
 
 # ---------------- plan harness: bench-all comparison table -------------
 

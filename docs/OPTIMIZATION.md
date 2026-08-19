@@ -336,20 +336,29 @@ AVX-512/AVX2/scalar kernel.
      path was implemented as vector copy and *not* as raw `rep movsb` —
      measured no gap, see below)
    - **op 88** — `D[$i] = k` for immediate 0..15
+   - **op 90** — `D[$i] = $i` (iota fill)
+   - **op 89** — `D[$i] = ($i OP k1) [OP k2]`, OP ∈ add/sub/mul/mod/and
+     (exactly the value ops L0 fusion fuses, so OR/XOR/3-op induction
+     fills simply never match), `k` a PUSHI immediate or int pool CONST.
+     Covers the idiomatic init loops `A[$i] = ($i % p) + c` the plan
+     harness itself uses.
    Matcher safety: no branch target may point inside a matched body
    (`prot[]` scan; the body's own CALL 3/4 return addresses are exempted
    exactly), so rewriting the region can't strand a jump.
 2. **L4.2 execution (`vb_exec`).**  One dispatch for the whole loop.
    Semantics are bit-exact with the unfused interpreter path, verified:
    a loop with count ≤ 0 still runs its body once (l_loop quirk,
-   replicated), per-element OOB reads yield 0 and OOB/write growth goes
-   through `obj_set_bytes` exactly like builtins 3/4.  When all operands
-   are buffers and the whole range is statically provably in-bounds, dst
-   is grown once and the kernel runs:
-   **AVX-512DQ** (8×int64, masked tail, incl. `vpmullq` for mul),
-   **AVX2** (4×int64, 3×`vpmuludq` mul), else a scalar replica.  The
-   machine's AVX-512F/DQ is probed with `__builtin_cpu_supports` at
-   startup (`TECH_NOSIMD=1` forces scalar).
+   replicated), loop start/count come from the live loop cells (offset
+   ranges `[3..N]` mean N−3 iterations of a 0-based `$i`, replicated),
+   per-element OOB reads yield 0 and OOB/write growth goes through
+   `obj_set_bytes` exactly like builtins 3/4, and induction fills reuse
+   `arith()`'s int op paths (`x % 0` → 0, C-sign remainder).  Ops 86/87
+   have SIMD kernels — **AVX-512DQ** (8×int64, masked tail, incl.
+   `vpmullq` for mul), **AVX2** (4×int64, 3×`vpmuludq` mul), else a
+   scalar replica; ops 88/89/90 run one scalar C pass (grow-once when
+   provably in-bounds, per-element replica otherwise).  The machine's
+   AVX-512F/DQ is probed with `__builtin_cpu_supports` at startup
+   (`TECH_NOSIMD=1` forces scalar).
 3. **Buffer fusion.**  The multi-instruction load→arith→store sequence
    *is* the fusion: one kernel pass over A/B→D with no bytecode dispatch,
    no V-cell traffic, no per-element call.  Separate loops are not
@@ -357,16 +366,20 @@ AVX-512/AVX2/scalar kernel.
    order; noted as a non-goal for bit-exactness).
 
 Certificate: `make test-fusebuf` — `tests/fuse_buf_test.tech` covers
-add/sub/mul/and/or/xor, copy, fill, OOB reads (0-fill), growth via dst
-write, count-≤0 quirk, and null operands; output is **byte-identical**
-across default / `-DTECH_NOFUSE` / `-DTECH_SWITCH_ONLY` builds and a
-`TECH_NOVBUF=1` run; `VMDBG` confirms **12 sites auto-detected**.
+add/sub/mul/and/or/xor, copy, fill, iota fills, 1- and 2-op induction
+fills (immediate or pool constants, `mod` by zero, offset ranges), OOB
+reads (0-fill), growth via dst write, count-≤0 quirk, null operands, and
+two negative controls (OR fills and 3-op expressions must NOT convert
+yet stay exact); output is **byte-identical** across default /
+`-DTECH_NOFUSE` / `-DTECH_SWITCH_ONLY` builds and a `TECH_NOVBUF=1` run;
+`VMDBG` confirms **23 sites auto-detected** (8×86, 3×87, 2×88, 8×89,
+2×90 — `VMDBG` also prints each site as `op N at ip M`).
 
 ### Measured (this machine, `make bench-all`)
 
 | benchmark | interp (stock) | tiered (L3+L4) | speedup | tiered rate |
 |---|---|---|---|---|
-| `bench_buf` 4M elem `O=A+B` | 520 ms | **8 ms** | **≈65×** | **5.0×10⁸ elem/s** |
+| `bench_buf` 4M elem `O=A+B` | ~520–560 ms | **8 ms** | **≈65–70×** | **5.0×10⁸ elem/s** |
 
 That is **5 × 10⁸ elementwise ops/s = ~2.0 G primitive buffer-ops/s**
 (2 loads + add + store per element), i.e. the plan's 500 M ops/s bar for
@@ -374,23 +387,32 @@ buffer shapes, in the interpreter itself.  At 96 MB of traffic in 8 ms
 the kernel moves ≈ **12 GB/s — the single-core streaming limit** of this
 Xeon: the loop is memory-bound, which is why a raw `rep movsb` variant
 could add nothing over vector copy.  Whole-program `bench_buf.tech`
-(untimed `$i`-dependent fills stay interpreted — fills whose RHS is not a
-constant are outside op-88's shape) went 1.305 s → 0.758 s (1.72×).
+(4M-elem mod-add fills + vadd + checksum) went 1.25–1.31 s stock →
+**0.34 s** tiered (**≈3.7×**; the `$i`-dependent fills convert to op 89
+and drop from ~0.55 s interpreted to ~3 ms, the vadd to 8 ms; the
+remainder is startup plus the WHILE checksum loop).
 
 ### Honest edges
 
-Fills like `A[$i] = ($i % 251) + 1` are *not* detected (RHS depends on
-the induction variable beyond op 88's immediate shape) and remain
-interpreted; ops outside the six BINOPs (mod, shifts) fall through to the
-scalar replica only if the shape matches, else the loop is simply left
-unfused; 2-D FLOWs are seen only through whatever 1-D inner shape they
-lower to; whenever the vector preconditions (all-buffer operands, fully
-in-bounds range) don't hold, `vb_run_scalar` executes the loop with
-byte-exact builtin 3/4 semantics, so a matched loop is never wrong, only
-sometimes not vectorized.  The SIMD path here, and in
-L3, is compiled under `#if x86-64 && GNUC && !TECH_NOTIER` — ARM NEON
-detection/kernels remain a portability gap (**BLOCKED-GAP**: no ARM
-hardware here to verify against).
+Induction fills cover the 1- and 2-op family only: a deeper RHS such as
+`A[$i] = (($i * 17) % 100) - 50` (3 ops) and OR/XOR fills (those ops
+never pair-fuse, so the rigid fused-leader shape can't match) stay
+interpreted — both are pinned as negative controls in the certificate.
+Ops 89/90 get a scalar C pass, not SIMD kernels (the interpreter → C win
+is already ~100×; the remaining headroom over interp is small compared
+with op 86/87's).  Shifts, mod in op-86 BINOP position, and any
+non-rigid body (extra stack traffic, CALLs other than buf_load/store)
+simply never match.  2-D FLOWs are seen only through whatever 1-D inner
+shape they lower to (index arithmetic like `$i*n+$j` does not match, so
+nested-dimension stores stay interpreted).  A LOOPINIT within 14
+instructions of end-of-code is inside the conservative shape-window and
+skipped (harmless: stays interpreted).  Whenever the vector preconditions
+(all-buffer operands, fully in-bounds range) don't hold, the scalar
+replicas execute the loop with byte-exact builtin 3/4 semantics, so a
+matched loop is never wrong, only sometimes not vectorized.  The SIMD
+path here, and in L3, is compiled under `#if x86-64 && GNUC &&
+!TECH_NOTIER` — ARM NEON detection/kernels remain a portability gap
+(**BLOCKED-GAP**: no ARM hardware here to verify against).
 
 ## Final status matrix
 

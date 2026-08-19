@@ -195,7 +195,7 @@ static int *fn_ac, *fn_nl, *fn_cs; static int nfunc;
 static char **fn_names;   /* S2: function names for fn_id/interrupt_register (fwd) */
 
 /* code */
-static int *co_op, *co_a, *co_b; static int *co_c, *co_d; static int ninstr;
+static int *co_op, *co_a, *co_b; static int *co_c, *co_d, *co_e; static int ninstr;
 static void **co_th;   /* L0: direct-threaded targets (built lazily in run) */
 
 /* program args */
@@ -529,6 +529,10 @@ static int fuse_consti(int i) {     /* co_op[i]==0 with an int constant */
 /*      in ADD/SUB/MUL/AND/OR/XOR, stride 8, ILOAD depth 0)           */
 /*   B) O[$i] = A[$i]                  (op 87 — rep-movsb bypass)      */
 /*   C) O[$i] = K (0..15)              (op 88 — rep-stos bypass)       */
+/*   D) O[$i] = $i                     (op 90 — iota fill)             */
+/*   E) O[$i] = ($i OP k1) [OP k2]     (op 89 — induction fill; OP in */
+/*      {ADD,SUB,MUL,MOD,AND}: exactly the value ops L0 fusion fuses; */
+/*      k is a PUSHI immediate or an int pool CONST)                  */
 /*                                                                    */
 /* A site converts only when the full rigid shape matches AND no       */
 /* branch in the entire program targets an interior instruction of the */
@@ -542,6 +546,19 @@ static int fuse_consti(int i) {     /* co_op[i]==0 with an int constant */
 /* TECH_NOVBUF=1.  co_c/co_d carry the extra operands (src syms, fill  */
 /* immediate); they are allocated alongside co_a/co_b.                */
 /* ------------------------------------------------------------------ */
+
+/* op-89 fill helpers: value ops L0 fusion fuses (ADD/SUB/MUL/MOD/AND) */
+static int vb_fillop(int op) {
+    return op == 8 || op == 9 || op == 10 || op == 12 || op == 18;
+}
+static int vb_fillpair(int i) {  /* fused `$i OP k` pair with intact member */
+    if (co_op[i] != 73 && co_op[i] != 74) return 0;   /* F_PARITH/F_CARITH */
+    if (!vb_fillop(co_b[i])) return 0;
+    return co_op[i + 1] == co_b[i];
+}
+static int vb_ksrc(int i) {      /* k operand: PUSHI imm (>=0) or ~pool-idx */
+    return co_op[i] == 73 ? co_a[i] : ~co_a[i];
+}
 
 /* shape matcher: s0 is the instruction after LOOPINIT.  Returns 1 when
    converted (co_op[s0] rewritten). */
@@ -578,6 +595,28 @@ static int vb_try_shape(int s0, const uint8_t *prot) {
         fillimm = co_a[s0 + 3];
         op = 88; len = 6;
         exempt1 = s0 + 4; exempt2 = s0 + 5;                          /* own call-rets */
+    } else if (co_op[s0 + 3] == 54 && co_a[s0 + 3] == 0) {
+        /* value is an expression of the induction variable */
+        int k2src = 0;
+        if (co_op[s0 + 4] == 35 && co_a[s0 + 4] == 4 &&
+            co_op[s0 + 5] == 37 && co_a[s0 + 5] == s0) {
+            op = 90; len = 6;                           /* D[$i] = $i */
+            exempt1 = s0 + 4; exempt2 = s0 + 5;
+        } else if (vb_fillpair(s0 + 4)) {
+            s1 = vb_ksrc(s0 + 4); bin = co_b[s0 + 4];   /* opA, k1src */
+            if (co_op[s0 + 6] == 35 && co_a[s0 + 6] == 4 &&
+                co_op[s0 + 7] == 37 && co_a[s0 + 7] == s0) {
+                op = 89; len = 8;                       /* D[$i] = $i OP k1 */
+                exempt1 = s0 + 6; exempt2 = s0 + 7;     /* s2 stays 0 */
+            } else if (vb_fillpair(s0 + 6) &&
+                       co_op[s0 + 8] == 35 && co_a[s0 + 8] == 4 &&
+                       co_op[s0 + 9] == 37 && co_a[s0 + 9] == s0) {
+                s2 = co_b[s0 + 6]; k2src = vb_ksrc(s0 + 6);
+                op = 89; len = 10;                      /* D[$i] = ($i OP k1) OP k2 */
+                exempt1 = s0 + 8; exempt2 = s0 + 9;
+            } else return 0;
+            if (co_e) co_e[s0] = k2src;
+        } else return 0;
     } else return 0;
     for (int q = s0 + 1; q < s0 + len; q++)
         if (prot[q] && q != exempt1 && q != exempt2 && q != exempt3) return 0;
@@ -593,6 +632,7 @@ static void detect_vb(void) {
     if (getenv("TECH_NOVBUF")) return;
     if (!co_c && !(co_c = calloc((size_t)ninstr, sizeof(int)))) return;
     if (!co_d && !(co_d = calloc((size_t)ninstr, sizeof(int)))) return;
+    if (!co_e && !(co_e = calloc((size_t)ninstr, sizeof(int)))) return;
     /* protected entry points: same rules as fuse_code (branch targets,
        call return addresses, fn entries, thread bodies) */
     uint8_t *prot = calloc((size_t)ninstr + 1, 1);
@@ -608,7 +648,11 @@ static void detect_vb(void) {
     for (int f = 0; f < nfunc; f++)
         if (fn_cs[f] >= 0 && fn_cs[f] < ninstr) prot[fn_cs[f]] = 1;
     for (int i = 0; i < ninstr; i++)
-        if (co_op[i] == 53 && vb_try_shape(i + 1, prot)) vb_sites++;
+        if (co_op[i] == 53 && vb_try_shape(i + 1, prot)) {
+            vb_sites++;
+            if (getenv("VMDBG"))
+                fprintf(stderr, "detect_vb: op %d at ip %d\n", co_op[i + 1], i + 1);
+        }
     free(prot);
     if (getenv("VMDBG") && vb_sites) fprintf(stderr, "detect_vb: %ld elementwise loop(s) fused\n", vb_sites);
 }
@@ -1642,6 +1686,46 @@ static void vb_run_scalar(Obj *D, const Obj *A, const Obj *B, int bin, int fill,
         vb_st(D, off, v);
     }
 }
+/* ops 89/90: induction fills.  vb_fbin replicates arith() op 8/9/10/18
+   int paths and op 12 (mod) exactly: int/int => C %, divisor 0 => 0
+   (operands are provably int: ILOAD is int, k is PUSHI int or int pool
+   CONST, and arith() int ops return int). */
+static int64_t vb_fbin(int bin, int64_t a, int64_t b) {
+    switch (bin) {
+        case 8:  return a + b;
+        case 9:  return a - b;
+        case 10: return a * b;
+        case 18: return a & b;
+        default: return b == 0 ? 0 : a % b;   /* 12 */
+    }
+}
+static inline int64_t vb_fillval(int ident, int opA, int64_t k1, int opB,
+                                 int64_t k2, int64_t iv) {
+    if (ident) return iv;
+    int64_t r = vb_fbin(opA, iv, k1);
+    return opB ? vb_fbin(opB, r, k2) : r;
+}
+/* k1src/k2src decode: >=0 is a PUSHI immediate, <0 is ~pool-index */
+static int64_t vb_kval(int s) { return s >= 0 ? (int64_t)s : cp_i[~s]; }
+static void vb_fill_exec(Obj *D, int ident, int opA, int64_t k1, int opB,
+                         int64_t k2, int64_t idx0, int64_t total) {
+    /* fast path: real buffer, sane range — grow once (same end state as
+       per-element growth: obj_set_bytes never shrinks), then one C pass */
+    if (D && D->kind == K_BUF && idx0 >= 0 && total >= 1 &&
+        idx0 + total - 1 < ((int64_t)1 << 60)) {
+        int64_t need = (idx0 + total - 1) * 8 + 8;
+        if (need >= 0) {
+            obj_set_bytes(D, (size_t)need);
+            int64_t *Dp = (int64_t *)D->bytes;
+            for (int64_t k = 0; k < total; k++)
+                Dp[idx0 + k] = vb_fillval(ident, opA, k1, opB, k2, idx0 + k);
+            return;
+        }
+    }
+    /* replica: wrong-kind/null dst, odd ranges — per-element bid-4 semantics */
+    for (int64_t k = 0; k < total; k++)
+        vb_st(D, (idx0 + k) * 8, vb_fillval(ident, opA, k1, opB, k2, idx0 + k));
+}
 
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(TECH_NOTIER)
 #include <immintrin.h>
@@ -2309,11 +2393,20 @@ static void vb_exec(VMState *S) {
     int64_t total = S->lp_c[LB];      /* same width/semantics as l_loop */
     int64_t idx0 = S->lp_i[LB];
     if (total < 1) total = 1;         /* count <= 0: body still runs once */
-    int after = s0 + (op == 86 ? 14 : op == 87 ? 9 : 6);
+    int after = s0 + (op == 86 ? 14 : op == 87 ? 9 : (op == 88 || op == 90) ? 6 :
+                      (s2 == 0 ? 8 : 10));             /* 89: 1- or 2-pair */
     Obj *D = NULL, *A = NULL, *B = NULL;
     if (sym_kind[dsym] == 1) D = obj_slot[dsym];
-    if (op != 88 && sym_kind[s1] == 1) A = obj_slot[s1];
+    if ((op == 86 || op == 87) && sym_kind[s1] == 1) A = obj_slot[s1];
     if (op == 86 && sym_kind[s2] == 1) B = obj_slot[s2];
+    if (op == 89 || op == 90) {
+        int64_t k1 = (op == 89) ? vb_kval(s1) : 0;
+        int64_t k2 = (op == 89 && s2) ? vb_kval(co_e[s0]) : 0;
+        vb_fill_exec(D, op == 90, bin, k1, s2, k2, idx0, total);
+        S->nlp--;
+        S->ip = after;
+        return;
+    }
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(TECH_NOTIER)
     /* vector fast path: all buffers, all reads statically in-bounds,
        dst grown once (per-element growth has the same end state) */
@@ -2383,6 +2476,7 @@ static void run(VMState *S) {
         g_lab[82]=&&l_gv2;  g_lab[83]=&&l_st2;  g_lab[84]=&&l_jzld;
         g_lab[85]=&&l_jnzld;
         g_lab[86]=&&l_vb2;  g_lab[87]=&&l_vb2;  g_lab[88]=&&l_vb2;
+        g_lab[89]=&&l_vb2;  g_lab[90]=&&l_vb2;
         g_ready = 1;
     }
     if (!co_th) {

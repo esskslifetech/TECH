@@ -1,8 +1,11 @@
 # fuse_buf_test.tech — L4 certificate: auto-detected elementwise buffer
-# loops (ops 86/87/88) vs independent in-language WHILE references.
+# loops (ops 86/87/88/89/90) vs independent in-language WHILE references.
 # Covers all six binops, copy, fill, dst==src aliasing, short source
 # (OOB->0), dst growth, non-vector-multiple length (257 = 32*8+1 tail),
-# and the count<=0 single-execution edge of l_loop semantics.
+# induction fills (iota, $i OP k, ($i OP k) OP k, mod-by-zero -> 0,
+# offset ranges driven by live loop cells), negative controls (OR fills
+# and 3-op expressions never convert and stay byte-exact), and the
+# count<=0 single-execution edge of l_loop semantics.
 
 DECL N : int<64> = 257
 DECL A : buf<2056, int<64>> = null
@@ -232,3 +235,198 @@ FLOW vz ...[0..cnt0] {
     Z[$i] = 5
 }
 YIELD Z[0]
+
+# ---- induction fills (ops 89/90): values derived from $i ----
+
+# 11) iota fill (op 90)
+FLOW viota ...[0..N] {
+    O[$i] = $i
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != i {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 12) single-op fill, immediate k (op 89, 1-pair): O = $i - 7
+FLOW fsubi ...[0..N] {
+    O[$i] = $i - 7
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = i - 7
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 13) single-op fill, pool k (op 89, 1-pair): O = $i - 32
+FLOW fsubc ...[0..N] {
+    O[$i] = $i - 32
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = i - 32
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 14) two-pair fill (op 89): O = ($i % 251) + 1
+FLOW fmodadd ...[0..N] {
+    O[$i] = ($i % 251) + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = (i % 251) + 1
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 15) two-pair fill with AND (op 89): O = ($i * 3) & 255
+FLOW fmuland ...[0..N] {
+    O[$i] = ($i * 3) & 255
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = (i * 3) & 255
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 16) imm-then-const order (op 89, PARITH+CARITH): O = ($i + 5) % 1000
+FLOW faddmod ...[0..N] {
+    O[$i] = ($i + 5) % 1000
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = (i + 5) % 1000
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 17) count == 0 quirk with op 89: body runs once, $i = 0 -> Z2[0] = 1
+DECL Z2 : buf<256, int<64>> = null
+Z2[0] = 99
+FLOW vz2 ...[0..cnt0] {
+    Z2[$i] = $i + 1
+}
+YIELD Z2[0]
+
+# 18) mod-by-zero constant (arith semantics: x % 0 -> 0, then + 1)
+FLOW fmod0 ...[0..N] {
+    O[$i] = ($i % 0) + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = (i % 0) + 1
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 19) OR fill is NOT convertible (| never fuses): must stay correct anyway
+FLOW f_or ...[0..N] {
+    O[$i] = $i | 7
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = i | 7
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 20) offset range [3..N]: language semantics = N-3 iterations with
+#     0-based $i (writes O3[0..253], O3[254] stays 0) — conversion must
+#     take count/start from the live loop cells, and does.  O3 pre-sized
+#     so untouched slots remain 0.
+DECL O3 : buf<2056, int<64>> = null
+FLOW f_off ...[3..N] {
+    O3[$i] = $i
+}
+bad = 0
+i = 0
+WHILE i < 254 {
+    IF O3[i] != i {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+YIELD O3[254]
+
+# 21) 3-op expression is NOT convertible (stays interpreted, still exact)
+FLOW f_3op ...[0..N] {
+    O[$i] = (($i * 17) % 100) - 50
+}
+bad = 0
+i = 0
+WHILE i < N {
+    R[i] = ((i * 17) % 100) - 50
+    i = i + 1
+}
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
