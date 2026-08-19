@@ -1,0 +1,188 @@
+# bench_all.tech — plan benchmark harness (L0..L4).
+#
+# Six phases, each timed with sys_ms() and printing a fixed 4-line
+# record:  "<label>" / <ms> / <elements-per-sec> / <checksum>.
+# make bench-all assembles the interp/native/tiered comparison table.
+#
+#   bench_int      WHILE 5M int mix                       (L0)
+#   bench_float    WHILE 1M float mul/div accumulate      (L0)
+#   bench_buf      out[i] = a[i]+b[i], 4M elements        (L4 vector loop)
+#   bench_call     1M x call_fn(fn_id("f"), $i)           (L3 IC+pool+tier)
+#   bench_pattern  30x 128x128 pattern matmul             (L3 SIMD kernel)
+#   bench_parallel THREAD-4 128x128 language matmul       (S1 threads)
+
+IMPORT stdlib/scheduler
+
+META @optimize(pattern:matmul)
+
+DECL t0 : int<64> = 0
+DECL t1 : int<64> = 0
+DECL ms : int<64> = 0
+DECL ips : float<64> = 0
+
+# ---------------- bench_int ----------------
+DECL n1 : int<64> = 5000000
+t0 = sys_ms()
+DECL s1 : int<64> = 0
+DECL i1 : int<64> = 0
+WHILE i1 < n1 {
+    s1 = s1 + (i1 * 7) % 100003
+    s1 = s1 - (i1 & 31)
+    i1 = i1 + 1
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+ips = (n1 * 1000.0) / ms
+YIELD "bench_int"
+YIELD ms
+YIELD ips
+YIELD s1
+
+# ---------------- bench_float ----------------
+DECL n2 : int<64> = 1000000
+t0 = sys_ms()
+DECL f2 : float<64> = 0.5
+DECL x2 : float<64> = 0.0
+DECL i2 : int<64> = 0
+WHILE i2 < n2 {
+    x2 = x2 + 1.6180339887
+    f2 = f2 + (x2 * 0.5) - (f2 / 17.0)
+    i2 = i2 + 1
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+ips = (n2 * 1000.0) / ms
+YIELD "bench_float"
+YIELD ms
+YIELD ips
+YIELD f2
+
+# ---------------- bench_buf ----------------
+DECL n3 : int<64> = 4000000
+DECL A3 : buf<32000000, int<64>> = null
+DECL B3 : buf<32000000, int<64>> = null
+DECL O3 : buf<32000000, int<64>> = null
+FLOW fillA3 ...[0..n3] {
+    A3[$i] = ($i % 251) + 1
+}
+FLOW fillB3 ...[0..n3] {
+    B3[$i] = ($i % 173) + 1
+}
+t0 = sys_ms()
+FLOW vadd3 ...[0..n3] {
+    O3[$i] = A3[$i] + B3[$i]
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+ips = (n3 * 1000.0) / ms
+DECL s3 : int<64> = 0
+DECL i3 : int<64> = 0
+WHILE i3 < n3 {
+    s3 = s3 + O3[i3]
+    i3 = i3 + 1
+}
+YIELD "bench_buf"
+YIELD ms
+YIELD ips
+YIELD s3
+
+# ---------------- bench_call ----------------
+FUNC fb(x : int<64>) : int<64> {
+    RETURN ((x % 1009) * (x % 1009) + x) % 1000003
+}
+DECL n4 : int<64> = 1000000
+t0 = sys_ms()
+DECL r4 : int<64> = 0
+FLOW lp4 ...[0..n4] {
+    r4 = r4 + call_fn(fn_id("fb"), $i)
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+ips = (n4 * 1000.0) / ms
+YIELD "bench_call"
+YIELD ms
+YIELD ips
+YIELD r4
+
+# ---------------- bench_pattern ----------------
+DECL n5 : int<64> = 128
+DECL A5 : buf<131072, int<64>> = null
+DECL B5 : buf<131072, int<64>> = null
+DECL C5 : buf<131072, int<64>> = null
+FLOW fillA5 ...[0..n5, 0..n5] {
+    A5[$i * n5 + $j] = (($i * n5 + $j) % 251) + 1
+}
+FLOW fillB5 ...[0..n5, 0..n5] {
+    B5[$i * n5 + $j] = (($i * 7 + $j * 11) % 173) + 1
+}
+DECL reps5 : int<64> = 30
+t0 = sys_ms()
+DECL rp5 : int<64> = 0
+WHILE rp5 < reps5 {
+    FLOW mm5 ...[0..n5, 0..n5, 0..n5] {
+        C5[$i * n5 + $j] += A5[$i * n5 + $k] * B5[$k * n5 + $j]
+    }
+    rp5 = rp5 + 1
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+DECL mac5 : int<64> = reps5 * n5 * n5 * n5
+ips = (mac5 * 1000.0) / ms
+DECL s5 : int<64> = 0
+FLOW sumC5 ...[0..n5, 0..n5] {
+    s5 = s5 + C5[$i * n5 + $j]
+}
+YIELD "bench_pattern"
+YIELD ms
+YIELD ips
+YIELD s5
+
+# ---------------- bench_parallel ----------------
+DECL n6 : int<64> = 128
+DECL A6 : buf<131072, int<64>> = null
+DECL B6 : buf<131072, int<64>> = null
+DECL C6 : buf<131072, int<64>> = null
+FLOW fillA6 ...[0..n6, 0..n6] {
+    A6[$i * n6 + $j] = (($i * n6 + $j) % 251) + 1
+}
+FLOW fillB6 ...[0..n6, 0..n6] {
+    B6[$i * n6 + $j] = (($i * 7 + $j * 11) % 173) + 1
+}
+t0 = sys_ms()
+THREAD 4 {
+    DECL t : int<64> = thread_id()
+    DECL pk : int<64> = sched_part(t, 4, 128)
+    DECL r0 : int<64> = sched_start(pk)
+    DECL rn : int<64> = sched_len(pk)
+    DECL i : int<64> = r0
+    WHILE i < r0 + rn {
+        DECL j : int<64> = 0
+        WHILE j < 128 {
+            DECL k : int<64> = 0
+            WHILE k < 128 {
+                C6[i * 128 + j] = C6[i * 128 + j] + A6[i * 128 + k] * B6[k * 128 + j]
+                k = k + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+t1 = sys_ms()
+ms = t1 - t0
+IF ms < 1 { ms = 1 }
+DECL mac6 : int<64> = n6 * n6 * n6
+ips = (mac6 * 1000.0) / ms
+DECL s6 : int<64> = 0
+FLOW sumC6 ...[0..n6, 0..n6] {
+    s6 = s6 + C6[$i * n6 + $j]
+}
+YIELD "bench_parallel"
+YIELD ms
+YIELD ips
+YIELD s6

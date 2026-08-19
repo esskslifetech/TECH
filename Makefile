@@ -30,7 +30,7 @@ VM = bootstrap/stage0/vm
         test-frontier test-dist3 test-unvm \
         test-fuse test-hoist test-vqe test-bv test-qaoa-ring \
         op-profile bench-interp bench-native bench-tiered bench-all bench-reg \
-        test-jit-builtin test-regalloc test-tier
+        test-jit-builtin test-regalloc test-tier test-fusebuf
 
 all: build
 
@@ -215,6 +215,54 @@ bench-tiered: build
 	@echo "== L3 SIMD matmul kernel (30x 128x128 int64) =="
 	@bash -c 'time $(VM) build/bench_pattern.tbc' 2>&1 | sed 's/^/SIMD ON:   /'
 	@bash -c 'time TECH_NOSIMD=1 $(VM) build/bench_pattern.tbc' 2>&1 | sed 's/^/SIMD OFF:  /'
+
+# ---------------- L4: buffer loop auto-detection + fusion ---------------
+# L4 gate: ops 86/87/88 (auto-detected elementwise buffer loops) must be
+# byte-identical to the unfused interpreter paths across build configs
+# (default, -DTECH_NOFUSE, -DTECH_SWITCH_ONLY) and runtime TECH_NOVBUF=1,
+# over all six binops + copy + fill + aliasing + OOB-source + growth +
+# the count<=0 single-run l_loop edge.
+
+test-fusebuf: build
+	@./techc compile tests/fuse_buf_test.tech -o build/fuse_buf_test.tbc >/dev/null
+	@$(CC) -O3 -DTECH_NOFUSE -pthread -o build/vm_nf bootstrap/stage0/vm.c -lm
+	@$(CC) -O3 -DTECH_SWITCH_ONLY -pthread -o build/vm_sw bootstrap/stage0/vm.c -lm
+	$(VM) build/fuse_buf_test.tbc > build/fb_on.out
+	build/vm_nf build/fuse_buf_test.tbc > build/fb_nf.out
+	build/vm_sw build/fuse_buf_test.tbc > build/fb_sw.out
+	TECH_NOVBUF=1 $(VM) build/fuse_buf_test.tbc > build/fb_novb.out
+	cmp build/fb_on.out build/fb_nf.out
+	cmp build/fb_on.out build/fb_sw.out
+	cmp build/fb_on.out build/fb_novb.out
+	@echo "test-fusebuf: default/NOFUSE/SWITCH_ONLY/NOVBUF byte-identical"
+	@python3 tests/expect.py build/fb_on.out 0 0 0 0 0 0 0 -218 0 0 0 0 2056 5
+	@VMDBG=1 $(VM) build/fuse_buf_test.tbc 2>&1 >/dev/null | grep -q "detect_vb: 12" && echo "test-fusebuf: 12 elementwise sites auto-detected"
+
+# ---------------- plan harness: bench-all comparison table -------------
+
+bench-all: build
+	@./techc compile tests/bench_all.tech -o build/bench_all.tbc >/dev/null
+	@TECH_NOTIER=1 TECH_NOVBUF=1 $(VM) build/bench_all.tbc > build/ba_stock.out
+	@$(VM) build/bench_all.tbc > build/ba_tiered.out
+	@python3 tools/bench_table.py build/ba_stock.out build/ba_tiered.out
+	@./techc compile examples/bench_int.tech -o build/bench_int.tbc >/dev/null
+	@./techc compile examples/fbench.tech -o build/fbench.tbc >/dev/null
+	@./techc compile tests/bench_buf.tech -o build/bench_buf.tbc >/dev/null
+	@for t in bench_int fbench bench_buf; do bootstrap/stage0/techbin build/$$t.tbc build/$$t.techbin >/dev/null 2>&1; done
+	@echo "== native (L1, whole-program wall-clock) vs vm =="
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.techbin >/dev/null' 2>&1 | grep real | sed 's/^/bench_int L1-native: /'
+	@bash -c 'time $(VM) build/bench_int.tbc >/dev/null' 2>&1 | grep real | sed 's/^/bench_int vm-tiered: /'
+	@bash -c 'time TECH_NOTIER=1 $(VM) build/bench_int.tbc >/dev/null' 2>&1 | grep real | sed 's/^/bench_int vm-stock:  /'
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/fbench.techbin >/dev/null' 2>&1 | grep real | sed 's/^/fbench    L1-native: /'
+	@bash -c 'time $(VM) build/fbench.tbc >/dev/null' 2>&1 | grep real | sed 's/^/fbench    vm-tiered: /'
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_buf.techbin >/dev/null' 2>&1 | grep real | sed 's/^/bench_buf L1-native: /'
+	@bash -c 'time $(VM) build/bench_buf.tbc >/dev/null' 2>&1 | grep real | sed 's/^/bench_buf vm-tiered: /'
+	@bash -c 'time TECH_NOTIER=1 TECH_NOVBUF=1 $(VM) build/bench_buf.tbc >/dev/null' 2>&1 | grep real | sed 's/^/bench_buf vm-stock:  /'
+	@echo "== L2 register-IR native (bench_int) =="
+	@./techc compile mcp/regalloc.tech -o build/regalloc.tbc >/dev/null 2>&1
+	@$(VM) build/regalloc.tbc build/bench_int.tbc build/bench_int.tec > /dev/null
+	@bootstrap/stage0/techbin techbin-reg build/bench_int.tec build/bench_int.regs.bin 2>/dev/null
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin >/dev/null' 2>&1 | grep real | sed 's/^/bench_int L2-reg:    /'
 
 # ---------------- evolution-plan verification battery ----------------
 # Each target compiles with the self-hosted compiler and checks the

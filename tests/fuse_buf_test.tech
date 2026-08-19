@@ -1,0 +1,234 @@
+# fuse_buf_test.tech — L4 certificate: auto-detected elementwise buffer
+# loops (ops 86/87/88) vs independent in-language WHILE references.
+# Covers all six binops, copy, fill, dst==src aliasing, short source
+# (OOB->0), dst growth, non-vector-multiple length (257 = 32*8+1 tail),
+# and the count<=0 single-execution edge of l_loop semantics.
+
+DECL N : int<64> = 257
+DECL A : buf<2056, int<64>> = null
+DECL B : buf<2056, int<64>> = null
+DECL O : buf<2056, int<64>> = null
+DECL R : buf<2056, int<64>> = null
+
+FLOW fillA ...[0..N] {
+    A[$i] = (($i * 17) % 100) - 50
+}
+FLOW fillB ...[0..N] {
+    B[$i] = (($i * 31) % 77) - 20
+}
+
+DECL bad : int<64> = 0
+DECL i : int<64> = 0
+
+# 1) add
+FLOW vadd ...[0..N] {
+    O[$i] = A[$i] + B[$i]
+}
+WHILE i < N {
+    R[i] = A[i] + B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 2) sub
+FLOW vsub ...[0..N] {
+    O[$i] = A[$i] - B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = A[i] - B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 3) mul
+FLOW vmul ...[0..N] {
+    O[$i] = A[$i] * B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = A[i] * B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 4) bitops
+FLOW vand ...[0..N] {
+    O[$i] = A[$i] & B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = A[i] & B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+FLOW vor ...[0..N] {
+    O[$i] = A[$i] | B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = A[i] | B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+FLOW vxor ...[0..N] {
+    O[$i] = A[$i] ^ B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = A[i] ^ B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 5) copy (shape 87) + checksum
+FLOW vcp ...[0..N] {
+    O[$i] = A[$i]
+}
+bad = 0
+i = 0
+DECL asum : int<64> = 0
+WHILE i < N {
+    IF O[i] != A[i] {
+        bad = bad + 1
+    }
+    asum = asum + O[i]
+    i = i + 1
+}
+YIELD bad
+YIELD asum
+
+# 6) fill (shape 88)
+FLOW vfill ...[0..N] {
+    O[$i] = 7
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF O[i] != 7 {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 7) aliasing: dst == src (A = A + B elementwise)
+DECL AC : buf<2056, int<64>> = null
+FLOW saveA ...[0..N] {
+    AC[$i] = A[$i]
+}
+FLOW vali ...[0..N] {
+    A[$i] = A[$i] + B[$i]
+}
+i = 0
+WHILE i < N {
+    R[i] = AC[i] + B[i]
+    i = i + 1
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF A[i] != R[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 8) short source: OOB elements read as 0
+DECL S : buf<512, int<64>> = null
+FLOW fillS ...[0..64] {
+    S[$i] = $i - 32
+}
+FLOW vshort ...[0..N] {
+    O[$i] = S[$i] + B[$i]
+}
+bad = 0
+i = 0
+DECL sv : int<64> = 0
+WHILE i < N {
+    sv = 0
+    IF i < 64 {
+        sv = S[i]
+    }
+    IF O[i] != sv + B[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+
+# 9) dst growth through the fused loop
+DECL D2 : buf<64, int<64>> = null
+FLOW vgrow ...[0..N] {
+    D2[$i] = B[$i]
+}
+bad = 0
+i = 0
+WHILE i < N {
+    IF D2[i] != B[i] {
+        bad = bad + 1
+    }
+    i = i + 1
+}
+YIELD bad
+YIELD len(D2)
+
+# 10) count == 0: body still executes exactly once (l_loop edge)
+DECL Z : buf<256, int<64>> = null
+Z[0] = 99
+DECL cnt0 : int<64> = 0
+FLOW vz ...[0..cnt0] {
+    Z[$i] = 5
+}
+YIELD Z[0]

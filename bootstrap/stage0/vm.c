@@ -195,7 +195,7 @@ static int *fn_ac, *fn_nl, *fn_cs; static int nfunc;
 static char **fn_names;   /* S2: function names for fn_id/interrupt_register (fwd) */
 
 /* code */
-static int *co_op, *co_a, *co_b; static int ninstr;
+static int *co_op, *co_a, *co_b; static int *co_c, *co_d; static int ninstr;
 static void **co_th;   /* L0: direct-threaded targets (built lazily in run) */
 
 /* program args */
@@ -517,6 +517,102 @@ static int fuse_load_ok(int op) {   /* value-producing load members */
 static int fuse_consti(int i) {     /* co_op[i]==0 with an int constant */
     return co_op[i] == 0 && cp_t[co_a[i]] == 0;
 }
+/* ------------------------------------------------------------------ */
+/* L4: auto-pattern detection on .tbc + buffer fusion (plan L4)       */
+/* ------------------------------------------------------------------ */
+/* A load-time pass over the FUSED code recognizes the compiler's flat */
+/* elementwise buffer idioms and converts the loop head into a single  */
+/* native pseudo-op that executes the whole counted loop:              */
+/*                                                                    */
+/*   A) O[$i] = A[$i] BINOP B[$i]      (op 86 — "buffer fusion": the   */
+/*      load/load/op/store passes become ONE C (or SIMD) pass; BINOP  */
+/*      in ADD/SUB/MUL/AND/OR/XOR, stride 8, ILOAD depth 0)           */
+/*   B) O[$i] = A[$i]                  (op 87 — rep-movsb bypass)      */
+/*   C) O[$i] = K (0..15)              (op 88 — rep-stos bypass)       */
+/*                                                                    */
+/* A site converts only when the full rigid shape matches AND no       */
+/* branch in the entire program targets an interior instruction of the */
+/* loop body, so the native handler is semantics-exact: loop-count     */
+/* edge cases (count <= 0 still runs the body once, per l_loop),       */
+/* buf_load OOB->0 / wrong-kind->0, buf_store growth via obj_set_bytes */
+/* per element.  src/dst aliasing is elementwise-safe (same-index).    */
+/*                                                                    */
+/* Detection is TECH_FUSE-gated (same escape as L0 fusion: -DTECH_     */
+/* NOFUSE / non-GNUC builds never emit ops 86-88) plus runtime opt-out */
+/* TECH_NOVBUF=1.  co_c/co_d carry the extra operands (src syms, fill  */
+/* immediate); they are allocated alongside co_a/co_b.                */
+/* ------------------------------------------------------------------ */
+
+/* shape matcher: s0 is the instruction after LOOPINIT.  Returns 1 when
+   converted (co_op[s0] rewritten). */
+static int vb_try_shape(int s0, const uint8_t *prot) {
+    if (s0 < 0 || s0 + 14 > ninstr) return 0;
+    /* interior instructions must have no incoming branches/call-rets */
+    if (co_op[s0] != 82 || co_op[s0 + 1] != 54 || co_a[s0 + 1] != 0) return 0; /* GVL dst; ILOAD 0 */
+    if (co_op[s0 + 2] != 240 || co_a[s0 + 2] != 8) return 0;
+    int op = 0, len = 0, fillimm = 0;
+    int dst = co_a[s0], s1 = 0, s2 = 0, bin = 8;
+    int exempt1 = 0, exempt2 = 0, exempt3 = 0;
+    if (co_op[s0 + 3] == 82 && co_op[s0 + 4] == 54 && co_a[s0 + 4] == 0 &&
+        co_op[s0 + 5] == 240 && co_a[s0 + 5] == 8 &&
+        co_op[s0 + 6] == 35 && co_a[s0 + 6] == 3) {
+        s1 = co_a[s0 + 3];
+        if (co_op[s0 + 7] == 82 && co_op[s0 + 8] == 54 && co_a[s0 + 8] == 0 &&
+            co_op[s0 + 9] == 240 && co_a[s0 + 9] == 8 &&
+            co_op[s0 + 10] == 35 && co_a[s0 + 10] == 3 &&
+            (co_op[s0 + 11] == 8 || co_op[s0 + 11] == 9 || co_op[s0 + 11] == 10 ||
+             co_op[s0 + 11] == 18 || co_op[s0 + 11] == 19 || co_op[s0 + 11] == 20) &&
+            co_op[s0 + 12] == 35 && co_a[s0 + 12] == 4 &&
+            co_op[s0 + 13] == 37 && co_a[s0 + 13] == s0) {
+            s2 = co_a[s0 + 7]; bin = co_op[s0 + 11];
+            op = 86; len = 14;
+            exempt1 = s0 + 7; exempt2 = s0 + 11; exempt3 = s0 + 13;  /* own call-rets */
+        } else if (co_op[s0 + 7] == 35 && co_a[s0 + 7] == 4 &&
+                   co_op[s0 + 8] == 37 && co_a[s0 + 8] == s0) {
+            op = 87; len = 9;
+            exempt1 = s0 + 7; exempt2 = s0 + 8;                      /* own call-rets */
+        } else return 0;
+    } else if (co_op[s0 + 3] == 240 &&
+               co_op[s0 + 4] == 35 && co_a[s0 + 4] == 4 &&
+               co_op[s0 + 5] == 37 && co_a[s0 + 5] == s0) {
+        fillimm = co_a[s0 + 3];
+        op = 88; len = 6;
+        exempt1 = s0 + 4; exempt2 = s0 + 5;                          /* own call-rets */
+    } else return 0;
+    for (int q = s0 + 1; q < s0 + len; q++)
+        if (prot[q] && q != exempt1 && q != exempt2 && q != exempt3) return 0;
+    co_op[s0] = op;
+    co_a[s0] = dst; co_b[s0] = bin;
+    co_c[s0] = (op == 88) ? fillimm : s1;
+    co_d[s0] = s2;
+    return 1;
+}
+
+static long vb_sites = 0;
+static void detect_vb(void) {
+    if (getenv("TECH_NOVBUF")) return;
+    if (!co_c && !(co_c = calloc((size_t)ninstr, sizeof(int)))) return;
+    if (!co_d && !(co_d = calloc((size_t)ninstr, sizeof(int)))) return;
+    /* protected entry points: same rules as fuse_code (branch targets,
+       call return addresses, fn entries, thread bodies) */
+    uint8_t *prot = calloc((size_t)ninstr + 1, 1);
+    if (!prot) return;
+    for (int i = 0; i < ninstr; i++) {
+        int op = co_op[i];
+        if (op == 32 || op == 33 || op == 34 || op == 37 || op == 38 || op == 39) {
+            if (co_a[i] >= 0 && co_a[i] < ninstr) prot[co_a[i]] = 1;
+        } else if (op == 35 || op == 66) {
+            if (i + 1 < ninstr) prot[i + 1] = 1;
+        }
+    }
+    for (int f = 0; f < nfunc; f++)
+        if (fn_cs[f] >= 0 && fn_cs[f] < ninstr) prot[fn_cs[f]] = 1;
+    for (int i = 0; i < ninstr; i++)
+        if (co_op[i] == 53 && vb_try_shape(i + 1, prot)) vb_sites++;
+    free(prot);
+    if (getenv("VMDBG") && vb_sites) fprintf(stderr, "detect_vb: %ld elementwise loop(s) fused\n", vb_sites);
+}
+
 static void fuse_code(void) {
     uint8_t *prot = calloc((size_t)ninstr + 1, 1);
     /* protected entry points: fusion never lets instruction i+1 (the
@@ -572,6 +668,7 @@ static void fuse_code(void) {
     }
     free(prot);
     if (getenv("VMDBG")) fprintf(stderr, "fuse: %d sites fused\n", nfused);
+    detect_vb();   /* L4: elementwise buffer-loop pattern detection */
 }
 #else
 static void fuse_code(void) {}
@@ -1509,6 +1606,100 @@ static void tier_init(void) {}
 static void tier_stats(void) {}
 #endif  /* TECH_TIER1 */
 
+/* load/store helpers replicating bids 3/4 for stride-8 elements */
+static inline int64_t vb_ld(const Obj *o, int64_t off) {
+    if (!o || (o->kind != K_BUF && o->kind != K_STR)) return 0;
+    if (off < 0 || off + 8 > (int64_t)o->len) return 0;
+    int64_t v = 0; memcpy(&v, o->bytes + off, 8); return v;
+}
+static inline void vb_st(Obj *o, int64_t off, int64_t v) {
+    if (!o || (o->kind != K_BUF && o->kind != K_STR) || off < 0) return;
+    obj_set_bytes(o, (size_t)(off + 8));
+    memcpy(o->bytes + off, &v, 8);
+}
+static inline int64_t vb_bin(int bin, int64_t a, int64_t b) {
+    switch (bin) {
+        case 8:  return a + b;
+        case 9:  return a - b;
+        case 10: return a * b;
+        case 18: return a & b;
+        case 19: return a | b;
+        case 20: return a ^ b;
+    }
+    return 0;
+}
+/* semantics-exact scalar replica (bounds/growth per element) */
+static void vb_run_scalar(Obj *D, const Obj *A, const Obj *B, int bin, int fill,
+                          int64_t idx0, int64_t total) {
+    for (int64_t k = 0; k < total; k++) {
+        int64_t off = (idx0 + k) * 8;
+        int64_t v;
+        if (fill >= 0) v = fill;
+        else {
+            int64_t a = vb_ld(A, off);
+            v = B ? vb_bin(bin, a, vb_ld(B, off)) : a;
+        }
+        vb_st(D, off, v);
+    }
+}
+
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(TECH_NOTIER)
+#include <immintrin.h>
+__attribute__((target("avx512f,avx512dq")))
+static void vb_kernel_avx512(int64_t *D, const int64_t *A, const int64_t *B,
+                             int bin, int64_t total) {
+    for (int64_t j = 0; j < total; j += 8) {
+        int64_t rem = total - j;
+        __mmask8 m = rem >= 8 ? (__mmask8)0xFF : (__mmask8)((1u << rem) - 1u);
+        __m512i a = _mm512_maskz_loadu_epi64(m, (const void *)(A + j));
+        __m512i v;
+        if (B) {
+            __m512i b = _mm512_maskz_loadu_epi64(m, (const void *)(B + j));
+            switch (bin) {
+                case 8:  v = _mm512_add_epi64(a, b); break;
+                case 9:  v = _mm512_sub_epi64(a, b); break;
+                case 10: v = _mm512_mullo_epi64(a, b); break;
+                case 18: v = _mm512_and_epi64(a, b); break;
+                case 19: v = _mm512_or_epi64(a, b); break;
+                default: v = _mm512_xor_epi64(a, b); break;
+            }
+        } else v = a;
+        _mm512_mask_storeu_epi64((void *)(D + j), m, v);
+    }
+}
+__attribute__((target("avx2")))
+static void vb_kernel_avx2(int64_t *D, const int64_t *A, const int64_t *B,
+                           int bin, int64_t total) {
+    int64_t j = 0;
+    for (; j + 4 <= total; j += 4) {
+        __m256i a = _mm256_loadu_si256((const __m256i *)(A + j));
+        __m256i v;
+        if (B) {
+            __m256i b = _mm256_loadu_si256((const __m256i *)(B + j));
+            switch (bin) {
+                case 8:  v = _mm256_add_epi64(a, b); break;
+                case 9:  v = _mm256_sub_epi64(a, b); break;
+                case 10: {
+                    __m256i lo = _mm256_mul_epu32(a, b);
+                    __m256i c1 = _mm256_mul_epu32(a, _mm256_srli_epi64(b, 32));
+                    __m256i c2 = _mm256_mul_epu32(_mm256_srli_epi64(a, 32), b);
+                    v = _mm256_add_epi64(lo, _mm256_slli_epi64(_mm256_add_epi64(c1, c2), 32));
+                    break; }
+                case 18: v = _mm256_and_si256(a, b); break;
+                case 19: v = _mm256_or_si256(a, b); break;
+                default: v = _mm256_xor_si256(a, b); break;
+            }
+        } else v = a;
+        _mm256_storeu_si256((__m256i *)(D + j), v);
+    }
+    for (; j < total; j++) {   /* tail */
+        int64_t a = A[j];
+        int64_t v = B ? vb_bin(bin, a, B[j]) : a;
+        D[j] = v;
+    }
+}
+#endif
+
 static void builtin(int bid, VMState *S) {
     if (getenv("VMDBG")) fprintf(stderr, "builtin(%d)\n", bid);
     /* helpers with the operand stack */
@@ -2106,6 +2297,50 @@ static inline V fuse_ld(int mop, int mo, VMState *S) {
     return v_int(cp_i[mo]);               /* CONST int member (fuse_consti) */
 }
 
+/* the native whole-loop handler for ops 86/87/88.  On entry S->ip = s0+1;
+   consumes/updates the top loop-control cell exactly like l_loop would
+   over the full run, then jumps past the body+LOOP. */
+static void vb_exec(VMState *S) {
+    int s0 = S->ip - 1;
+    int op = co_op[s0];
+    int dsym = co_a[s0], bin = co_b[s0], s1 = co_c[s0], s2 = co_d[s0];
+    int fill = (op == 88) ? s1 : -1;
+    int LB = S->nlp - 1;
+    int64_t total = S->lp_c[LB];      /* same width/semantics as l_loop */
+    int64_t idx0 = S->lp_i[LB];
+    if (total < 1) total = 1;         /* count <= 0: body still runs once */
+    int after = s0 + (op == 86 ? 14 : op == 87 ? 9 : 6);
+    Obj *D = NULL, *A = NULL, *B = NULL;
+    if (sym_kind[dsym] == 1) D = obj_slot[dsym];
+    if (op != 88 && sym_kind[s1] == 1) A = obj_slot[s1];
+    if (op == 86 && sym_kind[s2] == 1) B = obj_slot[s2];
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(TECH_NOTIER)
+    /* vector fast path: all buffers, all reads statically in-bounds,
+       dst grown once (per-element growth has the same end state) */
+    if (tier_ready && fill < 0 && D && D->kind == K_BUF && idx0 >= 0 && total >= 1) {
+        int64_t need = (idx0 + total - 1) * 8 + 8;
+        int aok = A && A->kind == K_BUF && need <= (int64_t)A->len;
+        int bok = (op != 86) || (B && B->kind == K_BUF && need <= (int64_t)B->len);
+        if (aok && bok && need >= 0 && idx0 + total - 1 < ((int64_t)1 << 60)) {
+            obj_set_bytes(D, (size_t)need);
+            const int64_t *Ap = (const int64_t *)A->bytes;
+            const int64_t *Bp = (op == 86) ? (const int64_t *)B->bytes : NULL;
+            int64_t *Dp = (int64_t *)D->bytes;
+            Ap += idx0; if (Bp) Bp += idx0; Dp += idx0;
+            if (have_avx512dq) vb_kernel_avx512(Dp, Ap, Bp, bin, total);
+            else if (have_avx2) vb_kernel_avx2(Dp, Ap, Bp, bin, total);
+            else vb_run_scalar(D, A, B, bin, fill, idx0, total);
+            S->nlp--;
+            S->ip = after;
+            return;
+        }
+    }
+#endif
+    vb_run_scalar(D, A, B, bin, fill, idx0, total);
+    S->nlp--;
+    S->ip = after;
+}
+
 static void run(VMState *S) {
     if (S->tid < 0) S->ip = 0;   /* thread states keep their entry ip */
     static void *g_lab[256];
@@ -2147,6 +2382,7 @@ static void run(VMState *S) {
         g_lab[79]=&&l_aa;   g_lab[80]=&&l_cb;   g_lab[81]=&&l_ast;
         g_lab[82]=&&l_gv2;  g_lab[83]=&&l_st2;  g_lab[84]=&&l_jzld;
         g_lab[85]=&&l_jnzld;
+        g_lab[86]=&&l_vb2;  g_lab[87]=&&l_vb2;  g_lab[88]=&&l_vb2;
         g_ready = 1;
     }
     if (!co_th) {
@@ -2442,6 +2678,7 @@ l_jnzld:    { V cv = FPOP();
               if (cv.i != 0) { S->ip = a; NEXT(); }
               V mv = fuse_ld(b, co_a[S->ip], S); S->ip++; FPUSH(mv); NEXT(); }
 
+l_vb2: vb_exec(S); NEXT();
 l_bad: S->halt = 1; NEXT();
 
 l_end:

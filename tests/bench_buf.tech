@@ -1,0 +1,29 @@
+# bench_buf.tech — L4 benchmark: elementwise buffer add.
+#
+# Per plan bench_buf: out[$i] = a[$i] + b[$i] over 4M int64 elements.
+# Detected at load time (op 86) and executed as one fused C/SIMD pass in
+# vm.c; TECH_NOVBUF=1 falls back to per-element dispatch + 3 builtins.
+
+DECL N : int<64> = 4000000
+DECL A : buf<32000000, int<64>> = null
+DECL B : buf<32000000, int<64>> = null
+DECL O : buf<32000000, int<64>> = null
+
+FLOW fillA ...[0..N] {
+    A[$i] = ($i % 251) + 1
+}
+FLOW fillB ...[0..N] {
+    B[$i] = ($i % 173) + 1
+}
+
+FLOW vadd ...[0..N] {
+    O[$i] = A[$i] + B[$i]
+}
+
+DECL s : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < N {
+    s = s + O[i]
+    i = i + 1
+}
+YIELD s
