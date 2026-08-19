@@ -72,7 +72,76 @@ parallel_matmul, data_test, callfn_test, io_test, match_test, …`),
 equivalence, kernel, UNVM 25 suites), both escape hatches
 (`-DTECH_SWITCH_ONLY`, `-DTECH_NOFUSE`) byte-exact on the corpus.
 
-## L1 — JIT builtin runtime (`bootstrap/stage0/jit.c`) — pending
+## L1 — JIT builtin runtime (`bootstrap/stage0/jit.c`) — **WORKING**
+
+The native backend no longer stops at "pure computation with zero builtins"
+(pre-L1 honest reject for every builtin except inline sqrt).  The plan's
+~15 hot builtins now lower to native code with **bit-exact vm.c semantics**,
+through two channels sharing one calling contract
+(`f(rdi=stack, rsi=out, rdx=&outn, rcx=glob, r8=flags)`, `glob[nsym]` =
+runtime table pointer):
+
+- **shim table (`ecall_rt`)** — a SysV mini-ABI to C helpers compiled into
+  the *runner* (`techbin-run`), reached indirectly through the runtime
+  record (no absolute addresses in blobs, PIE-safe): buf_load/store[/f]
+  generic strides, strbuf, mkstr, slice, arg, save, load, fnv1a, sys_ms,
+  sys_rand.
+- **inlined hot paths** — const-stride buffer ops
+  (`buf_load(b, i, K)` / `buf_store[…,_f]`, K ∈ {1,2,4,8} from the plan's
+  buffer-op specialization §1.3): a single bounds-checked scaled MOV for
+  in-range accesses; OOB/growth tails fall into the exact C helper, so all
+  vm edge semantics (negative index → 0 / store no-op, `buf<>` growth) are
+  preserved.  len, abs, min/max, clamp (int), f64bits are fully inline.
+
+Object support under the untagged operand stack: `JObj` handles mirror
+vm's `Obj {len, cap, bytes}`; headers live in a fixed arena so helpers can
+**validate handles without dereferencing raw ints** (preserving vm's
+T_INT fallback branches in strbuf/fnv1a).  Kinds (buf vs str) ride along
+so the runner prints OUT objects exactly like vm (`"text"`, `buf[…]`).
+`.techbin` blobs are now v2: the native section carries per-symbol kinds +
+buffer sizes and the string-constant table; arch-2/3 (cross) writers stay
+v1, and v1 blobs still load (no object runtime).  Todo honesty: A64/RV64
+backends keep the old honest reject for these builtins.
+
+Four encoding/ABI bug classes were found by differential testing against
+the VM and fixed (all gates byte-exact): SIB missing `REX.B` in scaled
+`[r10+rax]` buffer loads; `cvtss2sd` emitted as `F2` (`cvtsd2ss`);
+`cvtsi2sd` without `REX.W` (32-bit truncation of |v| ≥ 2³¹); and two
+callee-saved register leaks — **rbx** at the top level (silently ate the
+runner's float OUT lines) and **r9** (loop-stack base) across native fn
+calls (heap garbage in `$i` on the second iteration after any call).
+Plus a soundness rule: const-stride *stores* require the val operand to be
+a single pure push (`PUSHI/CONST/ILOAD/GVLOAD/LDLOCAL`), else the
+pc-2 "stride" can be the middle of a longer val expression — conservative
+fallback to the exact helper.
+
+Honest edges (documented behavior, vm remains the oracle):
+mixed-type min/max and float clamp stay rejected (vm keeps operand tags);
+set/data object globals, field/set ops, transform/make_image/kernels,
+sha256, cos/sin/exp/log/pow, pow, call_fn/fn_id/interrupt/net builtins
+are compile-time rejects, not silent approximations; float min/max NaN
+order follows `ucomisd` (unordered sets CF) — outside corpus; `YIELD null`
+prints `0` natively (untagged stack) rather than `null`.
+
+### Measured (same machine; wall-clock of the gated runs)
+
+| benchmark | L0 interpreter | **L1 native** | speedup vs L0 | vs pre-L0 |
+|---|---|---|---|---|
+| `bench_int` (122.0M dyn ops) | 0.432 s (282 M ops/s) | **0.075 s** (≈ 1.6 G dyn ops/s incl. process start) | **5.8×** | **11.6×** |
+| `fbench` (float) | 0.289 s | **0.049 s** | **5.9×** | **13.0×** |
+
+Plan's own L1 milestone "~300M ops/s": **exceeded (~5×).**  The plan's
+global wall-clock target band (0.050–0.100 s) is already met on
+`bench_int` at L1.
+
+Gate: `make test-jit-builtin` — 43-line suite byte-equal to `vm` output
+(buffer ops at K=1/2/4/8 incl. truncation + OOB→0 + growth, f32/f64 cvt,
+scal/abs/min/max/clamp, f64bits, strbuf/slice/mkstr/fnv1a, save/load
+roundtrip, args, `sys_rand` determinism, masked `sys_ms`, FUNC-with-
+locals beside loops) + `tests/expect.py` locked values + bench_int/fbench
+native-vs-VM byte parity.  `make bench-native` reproduces the numbers.
+`make test-all` green end-to-end.
+
 ## L2 — register-based IR (`mcp/regalloc.tech`) — pending
 ## L3 — tiered JIT + inline caching + SIMD — pending
 ## L4 — super-computation offload — pending

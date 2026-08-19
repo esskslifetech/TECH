@@ -1,0 +1,114 @@
+# jit_builtins_test.tech — L1 gate: the JIT builtin runtime must produce
+# byte-identical OUT lines to the C machine (vm.c).  Covers the hot builtin
+# set: buf_load/store[/f] under constant strides 1/2/4/8 (in-range fast
+# path, OOB -> 0, buf<> growth via helper), len, abs, min, max, clamp,
+# f64bits, strbuf, arg, slice, mkstr, save, load, fnv1a, sys_ms, sys_rand,
+# plus mods/shifts inside functions-with-locals (guards the r11 swap fix).
+
+DECL a : buf<4096, int<64>> = null
+DECL grow : buf<> = null
+DECL fa : buf<4096, float<64>> = null
+DECL fc : buf<4096, float<64>> = null
+
+FUNC mix(x : int<64>, y : int<64>) : int<64> {
+    DECL t : int<64> = (x * 31 + y) % 1000003
+    DECL u : int<64> = (t << 3) - (t >> 2) + (t & 7)
+    RETURN u + t //// 7
+}
+
+# stride 8 fill + readback
+DECL s : int<64> = 0
+FLOW f ...[0..512] {
+    buf_store(a, $i, 8, $i * 3 + 1)
+}
+FLOW f ...[0..512] {
+    s = s + buf_load(a, $i, 8)
+}
+YIELD s
+
+# the r11-sensitive mix (function with locals doing mod/shifts)
+YIELD mix(17, 5)
+YIELD mix(-3, 42)
+
+# strides 4/2/1 incl. truncation semantics
+buf_store(a, 5, 4, 123456789)
+YIELD buf_load(a, 5, 4)
+buf_store(a, 3, 4, -7)
+YIELD buf_load(a, 3, 4)
+buf_store(a, 9, 2, 100000)
+YIELD buf_load(a, 9, 2)
+buf_store(a, 7, 1, 300)
+YIELD buf_load(a, 7, 1)
+
+# bounds: OOB and negative index read 0, exactly like the interpreter
+YIELD buf_load(a, 4000, 8)
+YIELD buf_load(a, -1, 8)
+
+# untyped buf<> growth (helper path)
+buf_store(grow, 0, 8, 987654321)
+buf_store(grow, 2, 8, -5)
+YIELD buf_load(grow, 0, 8)
+YIELD buf_load(grow, 2, 8)
+YIELD len(grow)
+YIELD len(a)
+
+# float buffers: f64 store/load, and f32 (stride 4) with cvt semantics
+DECL sf : float<64> = 0.0
+FLOW f ...[0..256] {
+    buf_store_f(fa, $i, 8, $i * 1.5 - 7.0)
+}
+FLOW f ...[0..256] {
+    sf += buf_load_f(fa, $i, 8)
+}
+YIELD sf
+buf_store_f(fc, 2, 4, 3.25)
+YIELD buf_load_f(fc, 2, 4)
+buf_store_f(fc, 1, 4, 3.14159265)
+YIELD buf_load_f(fc, 1, 4)
+buf_store_f(fc, 3, 4, 7)
+YIELD buf_load_f(fc, 3, 4)
+
+# scalar builtins: abs/min/max/clamp int + float
+YIELD abs(-99)
+YIELD abs(-2.5)
+YIELD abs(0.25)
+YIELD min(3, 7)
+YIELD max(3, 7)
+YIELD min(3.5, 2.5)
+YIELD max(3.5, 2.5)
+YIELD clamp(15, 0, 10)
+YIELD clamp(-3, 0, 10)
+YIELD clamp(5, 0, 10)
+
+# f64bits: pure bit reinterpretation (tag flip only in the JIT)
+YIELD f64bits(1.5)
+YIELD f64bits(-2.0)
+
+# string/bytes pipeline: strbuf, slice, mkstr, fnv1a
+YIELD fnv1a(strbuf("TECH"))
+DECL sb : buf<> = strbuf("master-blaster")
+DECL sl : buf<> = slice(sb, 0, 6)
+YIELD fnv1a(sl)
+YIELD fnv1a(mkstr(sl))
+YIELD len(sl)
+YIELD fnv1a(slice(sb, 100, 5))
+
+# save/load round trip through the filesystem
+save(strbuf("build/jit_rt.bin"), sb)
+DECL ld : buf<> = load(strbuf("build/jit_rt.bin"))
+YIELD len(ld)
+YIELD fnv1a(ld)
+YIELD fnv1a(load(strbuf("build/no_such_file.bin")))
+
+# program args (passed by both the VM and techbin-run)
+YIELD fnv1a(arg(0))
+YIELD len(arg(99))
+
+# masked nondeterminism (deterministic assertions on both engines)
+YIELD sys_ms() >= 0
+DECL r1 : int<64> = sys_rand()
+DECL r2 : int<64> = sys_rand()
+YIELD r1 != r2
+YIELD r1
+
+YIELD "done"

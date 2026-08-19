@@ -36,6 +36,7 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <time.h>
 
 /* ---------------- .tbc decoder ---------------- */
 static uint8_t *data; static size_t dlen; static size_t rp;
@@ -46,8 +47,17 @@ static uint32_t ru32(void){ uint32_t v=0; for(int i=0;i<4;i++) v|=(uint32_t)r8()
 
 static int *co_op,*co_a,*co_b; static int ninstr;
 static int64_t *cp_i; static double *cp_f; static int *cp_t; static int ncp;
+static uint8_t **cp_sb; static int64_t *cp_sn;   /* L1: string const bytes */
 static int *fn_ac,*fn_nl,*fn_cs; static int nfunc;
 static int64_t *sym_addr; static int *sym_float; static int nsym;
+/* L1: full global classification so the native runtime can materialize
+   object globals: 0 numeric, 1 float, 2 buffer (sym_bsz bytes), 3 string,
+   4 set/data (unsupported natively -> honest compile-time reject) */
+static int *sym_kind; static int64_t *sym_bsz;
+static int64_t parse_bsz(const uint8_t *t, size_t tl){  /* digits after "buf<" */
+    size_t sz=0, j=4;
+    while(j<tl && t[j]>='0' && t[j]<='9'){ sz=sz*10+(t[j]-'0'); j++; }
+    return (int64_t)sz; }
 
 static int load_tbc(const char *path){
     FILE *f=fopen(path,"rb"); if(!f){ fprintf(stderr,"techbin: cannot open %s\n",path); return 0; }
@@ -60,17 +70,30 @@ static int load_tbc(const char *path){
     { int cnt=(int)rvar();
       cp_t=malloc((size_t)cnt*sizeof(int)); cp_i=malloc((size_t)cnt*8);
       cp_f=malloc((size_t)cnt*8); ncp=cnt;
+      cp_sb=calloc((size_t)cnt,sizeof(uint8_t*)); cp_sn=calloc((size_t)cnt,8);
       for(int i=0;i<cnt;i++){ int tag=r8(); cp_t[i]=tag;
         if(tag==0) cp_i[i]=rzig();
         else if(tag==1){ uint64_t bits=0; for(int k=0;k<8;k++) bits|=(uint64_t)r8()<<(8*k); memcpy(&cp_f[i],&bits,8); }
-        else if(tag==2){ size_t l=rvar(); rp+=l; }
+        else if(tag==2){ size_t l=rvar(); cp_sn[i]=(int64_t)l;
+            cp_sb[i]=malloc(l?l:1); memcpy(cp_sb[i],data+rp,l); rp+=l; }
         else if(tag==3){ }
         else rp+=1; } }
     rp=sec_off[2];
     { int s2=(int)rvar();
       sym_addr=malloc((size_t)s2*8); sym_float=malloc((size_t)s2*sizeof(int)); nsym=s2;
+      sym_kind=malloc((size_t)s2*sizeof(int)); sym_bsz=malloc((size_t)s2*8);
       for(int i=0;i<s2;i++){ size_t nlen=rvar(); rp+=nlen; sym_addr[i]=(int64_t)rvar(); size_t tlen=rvar();
         sym_float[i] = (tlen>=5 && !memcmp(data+rp,"float",5)) ? 1 : 0;
+        /* classification mirrors vm.c decode_tbc's symbol rules exactly:
+           int/float/bool/null numeric; set/str/data object; else buffer */
+        const uint8_t *tp=data+rp;
+        if (sym_float[i] || (tlen>=3 && !memcmp(tp,"int",3)) ||
+            (tlen>=4 && !memcmp(tp,"bool",4)) || (tlen>=4 && !memcmp(tp,"null",4))) {
+            sym_kind[i]=sym_float[i]?1:0; sym_bsz[i]=0;
+        } else if (tlen>=4 && !memcmp(tp,"set<",4)) { sym_kind[i]=4; sym_bsz[i]=0; }
+        else if (tlen>=4 && !memcmp(tp,"str<",4)) { sym_kind[i]=3; sym_bsz[i]=0; }
+        else if (tlen>=5 && !memcmp(tp,"data<",5)) { sym_kind[i]=4; sym_bsz[i]=0; }
+        else { sym_kind[i]=2; sym_bsz[i]=parse_bsz(tp,tlen); }
         rp+=tlen; } }
     rp=sec_off[5];
     { int f2=(int)rvar();
@@ -90,6 +113,185 @@ static int load_tbc(const char *path){
     return 1;
 }
 
+/* ==================================================================
+ * L1 — JIT builtin runtime (Code Generation Optimization Plan, layer 1)
+ *
+ * The native world represents objects as JObj handles (raw pointers in
+ * int64 stack slots — the JIT operand stack is untagged).  A JObj is
+ *   { int64 len; int64 cap; uint8_t *bytes; int64 magic; }
+ * the bytes pointer is indirect on purpose: buf_store growth reallocs
+ * bytes while the handle stays put, exactly like vm.c's Obj.
+ * Helpers are C functions in the RUNNER process; emitted code reaches
+ * them through the rt table passed via glob[nsym] (see glob_init in
+ * main), so blobs contain no absolute host addresses (PIE-safe).
+ * Every helper replicates its vm.c builtin case bit-for-bit; the magic
+ * field lets helpers distinguish object handles from raw ints in the
+ * cases where the interpreter would take a T_INT branch (strbuf/fnv1a).
+ * ================================================================== */
+#define JOBJ_MAGIC 0x54454A4F424A4F42LL   /* "TEJOB对象" marker */
+enum { JK_BUF = 0, JK_STR = 2 };   /* mirrors vm.c's K_BUF / K_STR */
+typedef struct { int64_t len, cap; uint8_t *bytes; int64_t magic; int64_t kind; } JObj;
+
+/* object headers live in a fixed arena so jobj_of can validate a handle
+   WITHOUT dereferencing it first (a raw int operand must fall through to
+   vm's T_INT branches, not segfault the helper) */
+static uint8_t jobj_arena[16u<<20] __attribute__((aligned(64)));
+static size_t jobj_arena_used;
+static JObj *jobj_new(int64_t sz, int64_t kind){
+    if(jobj_arena_used + sizeof(JObj) > sizeof(jobj_arena)){
+        fprintf(stderr,"techbin-run: object arena exhausted\n"); exit(2); }
+    JObj *o=(JObj*)(jobj_arena+jobj_arena_used); jobj_arena_used+=sizeof(JObj);
+    o->len=sz; o->cap=sz; o->magic=JOBJ_MAGIC; o->kind=kind;
+    o->bytes = sz>0 ? calloc((size_t)sz,1) : NULL;
+    return o;
+}
+static void jobj_setsz(JObj *o, int64_t need){   /* vm.c obj_set_bytes */
+    if(need>o->cap){ int64_t nc=o->cap?o->cap:16; while(nc<need) nc*=2;
+        o->bytes=realloc(o->bytes,(size_t)nc); memset(o->bytes+o->cap,0,(size_t)(nc-o->cap)); o->cap=nc; }
+    if(o->len<need) o->len=need;
+}
+static JObj *jobj_of(int64_t h){
+    uint64_t u=(uint64_t)h;
+    if((u & 7) || u < (uint64_t)jobj_arena || u >= (uint64_t)jobj_arena + jobj_arena_used) return NULL;
+    JObj *o=(JObj*)h; return o->magic==JOBJ_MAGIC ? o : NULL;
+}
+
+/* rt table: fn[16] then args[8] (byte offset 128), then runner fields */
+typedef struct {
+    int64_t (*fn[16])(void *);   /* offset 0   */
+    int64_t args[8];             /* offset 128 */
+    int64_t *strtab;             /* offset 192: materialized string consts */
+    char **pargv; int pargc;     /* offset 200 */
+} JRt;
+enum { RT_BUF_LOAD, RT_BUF_STORE, RT_BUF_LOAD_F, RT_BUF_STORE_F,
+       RT_BUF_STORE_F_I, RT_BUF_STORE_GROW, RT_ARG, RT_STRBUF,
+       RT_STRBUF_F, RT_MKSTR, RT_SLICE, RT_LOAD, RT_SAVE, RT_FNV1A,
+       RT_SYS_MS, RT_SYS_RAND, RT_N };
+
+static int64_t rt_buf_load(void *Rp){   /* vm builtin 3, exact */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t idx=R->args[1], stride=R->args[2];
+    if(!o){ return 0; }
+    int64_t off=idx*stride;
+    if(off<0 || off+stride>o->len) return 0;
+    int64_t val=0;
+    if(stride==1) val=o->bytes[off];
+    else if(stride==2){ int16_t x; memcpy(&x,o->bytes+off,2); val=x; }
+    else if(stride==4){ int32_t x; memcpy(&x,o->bytes+off,4); val=x; }
+    else memcpy(&val,o->bytes+off,8);
+    return val;
+}
+static int64_t rt_buf_store(void *Rp){  /* vm builtin 4, exact */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t idx=R->args[1], stride=R->args[2], val=R->args[3];
+    if(!o) return 0;
+    int64_t off=idx*stride;
+    if(off<0) return 0;
+    jobj_setsz(o, off+stride);
+    if(stride==1) o->bytes[off]=(uint8_t)(val&0xFF);
+    else if(stride==2){ int16_t x=(int16_t)val; memcpy(o->bytes+off,&x,2); }
+    else if(stride==4){ int32_t x=(int32_t)val; memcpy(o->bytes+off,&x,4); }
+    else memcpy(o->bytes+off,&val,8);
+    return 0;
+}
+static int64_t d2bits(double d){ int64_t b; memcpy(&b,&d,8); return b; }
+static double bits2d(int64_t b){ double d; memcpy(&d,&b,8); return d; }
+static int64_t rt_buf_load_f(void *Rp){ /* vm builtin 5, exact (8-byte read even for stride<4) */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t idx=R->args[1], stride=R->args[2];
+    double d=0.0;
+    if(o){ int64_t off=idx*stride;
+        if(!(off<0 || off+stride>o->len)){
+            if(stride==4){ float x; memcpy(&x,o->bytes+off,4); d=x; }
+            else memcpy(&d,o->bytes+off,8); } }
+    return d2bits(d);
+}
+static int64_t rt_buf_store_f(void *Rp){ /* vm builtin 6, exact */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t idx=R->args[1], stride=R->args[2];
+    if(!o) return 0;
+    double d=bits2d(R->args[3]);
+    int64_t off=idx*stride;
+    if(off<0) return 0;
+    jobj_setsz(o, off+stride);
+    if(stride==4){ float x=(float)d; memcpy(o->bytes+off,&x,4); }
+    else memcpy(o->bytes+off,&d,8);
+    return 0;
+}
+static int64_t rt_buf_store_f_i(void *Rp){ double d=(double)((JRt*)Rp)->args[3]; ((JRt*)Rp)->args[3]=d2bits(d); return rt_buf_store_f(Rp); }
+static int64_t rt_buf_store_grow(void *Rp){ /* fast-path offload: (h, off, stride, rawbits) */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t off=R->args[1], stride=R->args[2], val=R->args[3];
+    if(!o) return 0;
+    if(off<0) return 0;
+    jobj_setsz(o, off+stride);
+    if(stride==1) o->bytes[off]=(uint8_t)(val&0xFF);
+    else if(stride==2){ int16_t x=(int16_t)val; memcpy(o->bytes+off,&x,2); }
+    else if(stride==4){ int32_t x=(int32_t)val; memcpy(o->bytes+off,&x,4); }
+    else memcpy(o->bytes+off,&val,8);
+    return 0;
+}
+static int64_t rt_arg(void *Rp){         /* vm builtin 28, exact */
+    JRt *R=Rp; int64_t i=R->args[0];
+    if(i>=0 && i<R->pargc){
+        const char *s=R->pargv[i]; size_t n=strlen(s);
+        JObj *o=jobj_new((int64_t)n, JK_STR); memcpy(o->bytes,s,n); return (int64_t)o;
+    }
+    return (int64_t)jobj_new(0, JK_STR);
+}
+static int64_t rt_strbuf(void *Rp){      /* vm builtin 27 (object/int operand), exact */
+    JRt *R=Rp; JObj *s=jobj_of(R->args[0]);
+    if(s){ JObj *n=jobj_new(s->len, JK_BUF); if(s->len) memcpy(n->bytes,s->bytes,(size_t)s->len); return (int64_t)n; }
+    char b[64]; snprintf(b,sizeof(b),"%lld",(long long)R->args[0]);
+    JObj *n=jobj_new((int64_t)strlen(b), JK_BUF); memcpy(n->bytes,b,strlen(b)); return (int64_t)n;
+}
+static int64_t rt_strbuf_f(void *Rp){    /* builtin 27 on a float operand (%.6g) */
+    char b[64]; snprintf(b,sizeof(b),"%.6g",bits2d(((JRt*)Rp)->args[0]));
+    JObj *n=jobj_new((int64_t)strlen(b), JK_BUF); memcpy(n->bytes,b,strlen(b)); return (int64_t)n;
+}
+static int64_t rt_mkstr(void *Rp){       /* vm builtin 30, exact (JObj kinds unified) */
+    JObj *b=jobj_of(((JRt*)Rp)->args[0]);
+    if(!b) return 0;
+    JObj *n=jobj_new(b->len, JK_STR); if(b->len) memcpy(n->bytes,b->bytes,(size_t)b->len); return (int64_t)n;
+}
+static int64_t rt_slice(void *Rp){       /* vm builtin 29, exact */
+    JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t st=R->args[1], ln=R->args[2];
+    if(!o || st<0 || ln<0) return 0;
+    JObj *n=jobj_new(0, JK_BUF);
+    if(st+ln<=o->len){ jobj_setsz(n,ln); if(ln) memcpy(n->bytes,o->bytes+st,(size_t)ln); }
+    return (int64_t)n;
+}
+static int64_t rt_load(void *Rp){        /* vm builtin 22, exact */
+    JObj *p=jobj_of(((JRt*)Rp)->args[0]);
+    if(!p) return 0;
+    char *path=malloc((size_t)p->len+1); memcpy(path,p->bytes,(size_t)p->len); path[p->len]=0;
+    FILE *f=fopen(path,"rb"); free(path);
+    if(!f) return 0;
+    fseek(f,0,SEEK_END); long n=ftell(f); fseek(f,0,SEEK_SET);
+    JObj *o=jobj_new((int64_t)n, JK_BUF);
+    if(n>0 && fread(o->bytes,1,(size_t)n,f)!=(size_t)n){ }
+    fclose(f);
+    return (int64_t)o;
+}
+static int64_t rt_save(void *Rp){        /* vm builtin 21, exact */
+    JRt *R=Rp; JObj *po=jobj_of(R->args[0]), *bo=jobj_of(R->args[1]);
+    if(po && bo){
+        char *path=malloc((size_t)po->len+1); memcpy(path,po->bytes,(size_t)po->len); path[po->len]=0;
+        FILE *f=fopen(path,"wb");
+        if(f){ if(bo->len>0) fwrite(bo->bytes,1,(size_t)bo->len,f); fclose(f); }
+        free(path);
+    }
+    return 0;
+}
+static int64_t rt_fnv1a(void *Rp){       /* vm builtin 25, exact */
+    JObj *b=jobj_of(((JRt*)Rp)->args[0]);
+    uint32_t h=2166136261u;
+    if(b) for(int64_t i=0;i<b->len;i++){ h^=b->bytes[i]; h*=16777619u; }
+    return (int64_t)(uint64_t)h;
+}
+static int64_t rt_sys_ms(void *Rp){      /* vm builtin 32 */
+    (void)Rp; struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (int64_t)ts.tv_sec*1000 + ts.tv_nsec/1000000;
+}
+static int64_t rt_sys_rand(void *Rp){    /* vm builtin 36 */
+    (void)Rp; return (int64_t)(rand()&0x7FFFFFFF);
+}
+
 /* ---------------- x86-64 emitter ---------------- */
 typedef struct { uint8_t *b; size_t n, cap; } EBuf;
 static void eput(EBuf *e, uint8_t c){ if(e->n>=e->cap){ e->cap=e->cap?e->cap*2:8192; e->b=realloc(e->b,e->cap);} e->b[e->n++]=c; }
@@ -101,11 +303,12 @@ static void eimm32(EBuf *e, int32_t v){ for(int i=0;i<4;i++) eput(e,(uint8_t)((u
 static void epop_rax(EBuf *e){ eput(e,0x48); eput(e,0xFF); eput(e,0xCB); eput(e,0x48); eput(e,0x8B); eput(e,0x04); eput(e,0xDF); }
 /* pop -> r10 */
 static void epop_r10(EBuf *e){ eput(e,0x48); eput(e,0xFF); eput(e,0xCB); eput(e,0x4C); eput(e,0x8B); eput(e,0x14); eput(e,0xDF); }
-/* swap rax <-> r10 (via r11) */
+/* swap rax <-> r10.  L1 fix: the old sequence moved via r11, but r11 is
+   the LOCALS BASE inside functions — MOD/IDIV/shifts inside a function
+   with locals corrupt every later LDLOCAL/STLOCAL.  xchg is 2 bytes,
+   touches nothing else. */
 static void eswap_rax_r10(EBuf *e){
-    eput(e,0x49); eput(e,0x89); eput(e,0xC3);   /* mov r11, rax */
-    eput(e,0x4C); eput(e,0x89); eput(e,0xD0);   /* mov rax, r10 */
-    eput(e,0x4D); eput(e,0x89); eput(e,0xDA);   /* mov r10, r11 */
+    eput(e,0x49); eput(e,0x92);                 /* xchg rax, r10 */
 }
 /* pop -> r11 / push r11 (scratch, e.g. ROT) */
 static void epop_r11(EBuf *e){ eput(e,0x48); eput(e,0xFF); eput(e,0xCB); eput(e,0x4C); eput(e,0x8B); eput(e,0x1C); eput(e,0xDF); }
@@ -154,11 +357,11 @@ static void epush_xmm(EBuf *e){
 /* convert an int64 bit-pattern in xmm to a double (cvtsi2sd) */
 static void econv_xmm0(EBuf *e){
     eput(e,0x66); eput(e,0x48); eput(e,0x0F); eput(e,0x7E); eput(e,0xC0); /* movq rax, xmm0 */
-    eput(e,0xF2); eput(e,0x0F); eput(e,0x2A); eput(e,0xC0);              /* cvtsi2sd xmm0, rax */
+    eput(e,0xF2); eput(e,0x48); eput(e,0x0F); eput(e,0x2A); eput(e,0xC0); /* cvtsi2sd xmm0, rax (REX.W!) */
 }
 static void econv_xmm1(EBuf *e){
     eput(e,0x66); eput(e,0x48); eput(e,0x0F); eput(e,0x7E); eput(e,0xC8); /* movq rax, xmm1 */
-    eput(e,0xF2); eput(e,0x0F); eput(e,0x2A); eput(e,0xC8);              /* cvtsi2sd xmm1, rax */
+    eput(e,0xF2); eput(e,0x48); eput(e,0x0F); eput(e,0x2A); eput(e,0xC8); /* cvtsi2sd xmm1, rax (REX.W!) */
 }
 /* float binary op with int->float conversion of the int operand(s) */
 static void efloat_bin(EBuf *e, char ta, char tb, const uint8_t *op, size_t n){
@@ -237,7 +440,294 @@ static void ecmp(EBuf *e, int cc){ /* cc: 0 eq,1 ne,2 lt,3 gt,4 le,5 ge */
     eput(e,0x0F); eput(e,0xB6); eput(e,0xC0);                    /* movzx eax, al */
 }
 
-/* ---------------- fixups ---------------- */
+/* ---- L1 x86-64 builtin lowering ---------------------------------------
+   Hot builtins are emitted as inline code with EXACT vm.c semantics;
+   cold-but-common ones go through ecall_rt (generic C-helper shim).
+   Everything else keeps the historical honest "unsupported" error.     */
+
+/* peek operand stack slot: mov rax/r10, [rdi+rbx*8+disp8] */
+static void epeek_rax(EBuf *e, int8_t d){ eput(e,0x48); eput(e,0x8B); eput(e,0x44); eput(e,0xDF); eput(e,(uint8_t)d); }
+static void epeek_r10(EBuf *e, int8_t d){ eput(e,0x4C); eput(e,0x8B); eput(e,0x54); eput(e,0xDF); eput(e,(uint8_t)d); }
+/* short-branch patch helpers (all within one builtin's emission) */
+static size_t ejcc8(EBuf *e, uint8_t cc){ eput(e,cc); eput(e,0); return e->n-1; }
+static void epatch8(EBuf *e, size_t off){ e->b[off]=(uint8_t)(e->n-(off+1)); }
+
+/* mov r10, [rcx+imm32]  (rt ptr from the extra glob slot) */
+static void ert_r10(EBuf *e){ eput(e,0x4C); eput(e,0x8B); eput(e,0x91); eimm32(e,(int32_t)(nsym*8)); }
+/* save all live caller-saved regs (r12 is generated-code-dead, so it is
+   the rsp pivot: it survives the helper call), align, call rax, restore */
+static void ecall_tail(EBuf *e){
+    eput(e,0x57); eput(e,0x56); eput(e,0x52); eput(e,0x51);          /* push rdi rsi rdx rcx */
+    eput(e,0x41); eput(e,0x50); eput(e,0x41); eput(e,0x51);          /* push r8 r9 */
+    eput(e,0x41); eput(e,0x53); eput(e,0x41); eput(e,0x54);          /* push r11 r12 */
+    eput(e,0x4C); eput(e,0x89); eput(e,0xD7);                        /* mov rdi, r10 (rt) */
+    eput(e,0x49); eput(e,0x89); eput(e,0xE4);                        /* mov r12, rsp */
+    eput(e,0x48); eput(e,0x83); eput(e,0xE4); eput(e,0xF0);          /* and rsp, -16 */
+    eput(e,0xFF); eput(e,0xD0);                                      /* call rax */
+    eput(e,0x4C); eput(e,0x89); eput(e,0xE4);                        /* mov rsp, r12 */
+    eput(e,0x41); eput(e,0x5C); eput(e,0x41); eput(e,0x5B);          /* pop r12 r11 */
+    eput(e,0x41); eput(e,0x59); eput(e,0x41); eput(e,0x58);          /* pop r9 r8 */
+    eput(e,0x59); eput(e,0x5A); eput(e,0x5E); eput(e,0x5F);          /* pop rcx rdx rsi rdi */
+}
+/* generic shim: copy nargs args (top-of-stack, deepest = arg0) into
+   rt->args, call rt->fn[rtidx], drop npop operand slots, optionally push */
+static void ecall_rt(EBuf *e, int rtidx, int nargs, int npop, int pushes){
+    ert_r10(e);
+    for(int j=0;j<nargs;j++){
+        epeek_rax(e,(int8_t)(-8*(nargs-j)));
+        eput(e,0x49); eput(e,0x89); eput(e,0x82); eimm32(e,(int32_t)(128+8*j)); /* mov [r10+128+8j],rax */
+    }
+    eput(e,0x49); eput(e,0x8B); eput(e,0x42); eput(e,(uint8_t)(8*rtidx));   /* mov rax,[r10+8*rtidx] */
+    ecall_tail(e);
+    if(npop){ eput(e,0x48); eput(e,0x83); eput(e,0xEB); eput(e,(uint8_t)npop); } /* sub rbx,npop */
+    if(pushes) epush_rax(e);
+}
+/* constant stride of the just-pushed operand (PUSHI / int CONST), else -1 */
+/* constant stride of a just-pushed operand whose emitting instruction sits
+   at .tbc index pi (loads: pc-1; stores: pc-2, since [h idx K val] pushes K
+   before val).  Any other single-instruction expression shape conservatively
+   misses the fast path and takes the exact C helper. */
+static int jit_stride_const(int pi){
+    if(pi<0) return -1;
+    if(co_op[pi]==240){ int v=co_a[pi]; return (v==1||v==2||v==4||v==8)?v:-1; }
+    if(co_op[pi]==0 && cp_t[co_a[pi]]==0){ int64_t v=cp_i[co_a[pi]];
+        return (v==1||v==2||v==4||v==8)?(int)v:-1; }
+    return -1;
+}
+/* pi pushes exactly one operand slot consuming none (a pure producer).
+   The store fast path requires this of the val instruction: only then is
+   pc-2 provably the stride push rather than the middle of a longer val
+   expression (e.g. `$i*3+1' = ILOAD PUSHI mul PUSHI add — pc-2 = PUSHI 1,
+   which must NOT be read as a stride). */
+static int jit_pure_push(int pi){
+    if(pi<0) return 0;
+    int o=co_op[pi];
+    return o==240 || o==0 || o==54 || o==40 || o==59;
+}
+/* buf_load with constant stride k: [h idx K] -> val.  Exact vm bounds:
+   off<0 or off+stride>len -> 0 (signed test/branch pair mirrors int64) */
+static void ebufload_k(EBuf *e, int k){
+    epop_r10(e);                                    /* K (dead) */
+    epop_rax(e);                                    /* idx */
+    epeek_r10(e,-8);                                /* h */
+    eput(e,0x4D); eput(e,0x85); eput(e,0xD2);       /* test r10,r10 */
+    size_t jz1=ejcc8(e,0x74);                       /* h==0 -> 0 */
+    eput(e,0x4D); eput(e,0x8B); eput(e,0x12);       /* mov r10,[r10]  len */
+    eput(e,0x49); eput(e,0x83); eput(e,0xEA); eput(e,(uint8_t)k); /* sub r10,k */
+    if(k>1){ eput(e,0x48); eput(e,0xC1); eput(e,0xE0); eput(e,(uint8_t)(k==2?1:k==4?2:3)); }  /* shl rax,log2k */
+    eput(e,0x48); eput(e,0x85); eput(e,0xC0);       /* test rax,rax */
+    size_t js1=ejcc8(e,0x78);                       /* off<0 -> 0 */
+    eput(e,0x4C); eput(e,0x39); eput(e,0xD0);       /* cmp rax,r10 */
+    size_t jg1=ejcc8(e,0x7F);                       /* off>len-k -> 0 */
+    epeek_r10(e,-8);                                /* h */
+    eput(e,0x4D); eput(e,0x8B); eput(e,0x52); eput(e,0x10); /* mov r10,[r10+16] bytes */
+    /* SIB base 010 is [rdx+rax]; REX.B extends it to r10 — bytes base. */
+    if(k==1){ eput(e,0x41); eput(e,0x0F); eput(e,0xB6); eput(e,0x04); eput(e,0x02); }        /* movzx eax,byte[r10+rax] */
+    else if(k==2){ eput(e,0x49); eput(e,0x0F); eput(e,0xBF); eput(e,0x04); eput(e,0x02); } /* movsx rax,word[r10+rax] */
+    else if(k==4){ eput(e,0x49); eput(e,0x63); eput(e,0x04); eput(e,0x02); }   /* movsxd rax,dword[r10+rax] */
+    else { eput(e,0x49); eput(e,0x8B); eput(e,0x04); eput(e,0x02); }           /* mov rax,[r10+rax] */
+    size_t je=ejcc8(e,0xEB);
+    epatch8(e,jz1); epatch8(e,js1); epatch8(e,jg1);
+    eput(e,0x31); eput(e,0xC0);                     /* xor eax,eax */
+    epatch8(e,je);
+    eput(e,0x48); eput(e,0xFF); eput(e,0xCB);       /* dec rbx (consume h) */
+    epush_rax(e);
+}
+/* buf_load_f with constant stride k (k==4 float cvt, k==8 movsd) */
+static void ebufload_fk(EBuf *e, int k){
+    epop_r10(e); epop_rax(e);
+    epeek_r10(e,-8);
+    eput(e,0x4D); eput(e,0x85); eput(e,0xD2);
+    size_t jz1=ejcc8(e,0x74);
+    eput(e,0x4D); eput(e,0x8B); eput(e,0x12);
+    eput(e,0x49); eput(e,0x83); eput(e,0xEA); eput(e,(uint8_t)k);
+    if(k>1){ eput(e,0x48); eput(e,0xC1); eput(e,0xE0); eput(e,(uint8_t)(k==4?2:3)); }
+    eput(e,0x48); eput(e,0x85); eput(e,0xC0);
+    size_t js1=ejcc8(e,0x78);
+    eput(e,0x4C); eput(e,0x39); eput(e,0xD0);
+    size_t jg1=ejcc8(e,0x7F);
+    epeek_r10(e,-8);
+    eput(e,0x4D); eput(e,0x8B); eput(e,0x52); eput(e,0x10);
+    if(k==8){ eput(e,0xF2); eput(e,0x41); eput(e,0x0F); eput(e,0x10); eput(e,0x04); eput(e,0x02); } /* movsd xmm0,[r10+rax] */
+    else { eput(e,0xF3); eput(e,0x41); eput(e,0x0F); eput(e,0x10); eput(e,0x04); eput(e,0x02);      /* movss xmm0,[r10+rax] */
+           eput(e,0xF3); eput(e,0x0F); eput(e,0x5A); eput(e,0xC0); }                          /* cvtss2sd xmm0,xmm0 (F3!) */
+    size_t je=ejcc8(e,0xEB);
+    epatch8(e,jz1); epatch8(e,js1); epatch8(e,jg1);
+    eput(e,0x66); eput(e,0x0F); eput(e,0xEF); eput(e,0xC0);   /* pxor xmm0,xmm0 */
+    epatch8(e,je);
+    eput(e,0x48); eput(e,0xFF); eput(e,0xCB);
+    epush_xmm(e);
+}
+/* buf_store[/f] with constant stride k: [h idx K val] -> (no result).
+   In-range: single scaled store; out-of-range/grow: rt_buf_store_grow
+   helper on the byte offset (bit-exact vm tail incl. growth & no-ops).
+   is_f selects the _f builtin; tv is the static type of the val operand
+   ('I' -> int64 that vm first converts to double). */
+static void ebufstore_k(EBuf *e, int k, int is_f, char tv){
+    epop_r10(e);                                    /* val (bits) */
+    if(is_f && tv=='I'){
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xC2); /* movq xmm0,r10 */
+        eput(e,0xF2); eput(e,0x49); eput(e,0x0F); eput(e,0x2A); eput(e,0xC2); /* cvtsi2sd xmm0,r10 */
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x7E); eput(e,0xC2); /* movq r10,xmm0 */
+    }
+    if(is_f && k==4){
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xC2); /* movq xmm0,r10 */
+        eput(e,0xF2); eput(e,0x0F); eput(e,0x5A); eput(e,0xC0);              /* cvtsd2ss xmm0,xmm0 */
+        eput(e,0x66); eput(e,0x41); eput(e,0x0F); eput(e,0x7E); eput(e,0xC2); /* movd r10d,xmm0 */
+    }
+    eput(e,0x41); eput(e,0x52);                     /* push r10 (C: val) */
+    epop_r10(e);                                    /* K (dead) */
+    epop_rax(e);                                    /* idx */
+    if(k>1){ eput(e,0x48); eput(e,0xC1); eput(e,0xE0); eput(e,(uint8_t)(k==2?1:k==4?2:3)); } /* off */
+    eput(e,0x48); eput(e,0x85); eput(e,0xC0);       /* test rax,rax */
+    size_t js=ejcc8(e,0x78);                        /* off<0 -> vm no-op */
+    eput(e,0x50);                                   /* push rax (C: val off) */
+    epeek_r10(e,-8);                                /* h */
+    eput(e,0x4D); eput(e,0x85); eput(e,0xD2);
+    size_t jz=ejcc8(e,0x74);                        /* h==0 -> no-op */
+    eput(e,0x4D); eput(e,0x8B); eput(e,0x12);       /* mov r10,[r10]  len */
+    eput(e,0x49); eput(e,0x83); eput(e,0xEA); eput(e,(uint8_t)k); /* len-k */
+    eput(e,0x4C); eput(e,0x39); eput(e,0xD0);       /* cmp rax,r10 */
+    size_t jg=ejcc8(e,0x7F);                        /* grow */
+    /* in range: dst = bytes + off */
+    eput(e,0x4C); eput(e,0x8B); eput(e,0x14); eput(e,0x24);  /* mov r10,[rsp] off */
+    epeek_rax(e,-8);                                /* h */
+    eput(e,0x48); eput(e,0x8B); eput(e,0x40); eput(e,0x10);  /* mov rax,[rax+16] bytes */
+    eput(e,0x4C); eput(e,0x01); eput(e,0xD0);       /* add rax,r10 */
+    eput(e,0x41); eput(e,0x5A);                     /* pop r10 (off) */
+    eput(e,0x41); eput(e,0x5A);                     /* pop r10 (val) */
+    if(k==1){ eput(e,0x44); eput(e,0x88); eput(e,0x10); }              /* mov [rax],r10b */
+    else if(k==2){ eput(e,0x66); eput(e,0x44); eput(e,0x89); eput(e,0x10); } /* mov [rax],r10w */
+    else if(k==4){ eput(e,0x44); eput(e,0x89); eput(e,0x10); }         /* mov [rax],r10d */
+    else { eput(e,0x4C); eput(e,0x89); eput(e,0x10); }                 /* mov [rax],r10 */
+    size_t jdone=ejcc8(e,0xEB);
+    /* grow path: C stack holds [val][off]; helper(h, off, k, val) */
+    epatch8(e,jg);
+    eput(e,0x41); eput(e,0x5A);                     /* pop r10 (off) */
+    eput(e,0x48); eput(e,0x8B); eput(e,0x81); eimm32(e,(int32_t)(nsym*8)); /* mov rax,[rcx+nsym*8] */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,136);   /* mov [rax+136],r10  arg1=off */
+    epeek_r10(e,-8);                                /* h */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,128);   /* mov [rax+128],r10  arg0=h */
+    eput(e,0x48); eput(e,0xC7); eput(e,0x80); eimm32(e,144); eimm32(e,k); /* mov qword [rax+144],k */
+    eput(e,0x4C); eput(e,0x8B); eput(e,0x14); eput(e,0x24);    /* mov r10,[rsp] val */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,152);   /* mov [rax+152],r10  arg3=val */
+    eput(e,0x41); eput(e,0x5A);                     /* pop r10 (drop val slot) */
+    eput(e,0x49); eput(e,0x89); eput(e,0xC2);       /* mov r10,rax (rt base) */
+    eput(e,0x49); eput(e,0x8B); eput(e,0x42); eput(e,(uint8_t)(8*RT_BUF_STORE_GROW)); /* mov rax,[r10+d8] */
+    ecall_tail(e);
+    size_t jgdone=ejcc8(e,0xEB);
+    epatch8(e,js);
+    eput(e,0x48); eput(e,0x83); eput(e,0xC4); eput(e,0x08);    /* add rsp,8 (drop val) */
+    size_t j8=ejcc8(e,0xEB);
+    epatch8(e,jz);
+    eput(e,0x48); eput(e,0x83); eput(e,0xC4); eput(e,0x10);    /* add rsp,16 */
+    epatch8(e,jdone); epatch8(e,jgdone); epatch8(e,j8);
+    eput(e,0x48); eput(e,0xFF); eput(e,0xCB);       /* dec rbx (consume h) */
+}
+
+/* len (10): null(0) -> 0 else [h].len — inline */
+static void elen(EBuf *e){
+    epop_rax(e);
+    eput(e,0x48); eput(e,0x85); eput(e,0xC0);       /* test rax,rax */
+    size_t jz=ejcc8(e,0x74);
+    eput(e,0x48); eput(e,0x8B); eput(e,0x00);       /* mov rax,[rax] */
+    size_t je=ejcc8(e,0xEB);
+    epatch8(e,jz);
+    eput(e,0x31); eput(e,0xC0);                     /* xor eax,eax */
+    epatch8(e,je);
+    epush_rax(e);
+}
+static void eabs_i(EBuf *e){   /* int abs: exact vm (INT64_MIN wraps) */
+    epop_rax(e);
+    eput(e,0x49); eput(e,0x89); eput(e,0xC2);       /* mov r10,rax */
+    eput(e,0x49); eput(e,0xF7); eput(e,0xDA);       /* neg r10 */
+    eput(e,0x48); eput(e,0x85); eput(e,0xC0);       /* test rax,rax */
+    eput(e,0x49); eput(e,0x0F); eput(e,0x48); eput(e,0xC2); /* cmovs rax,r10 */
+    epush_rax(e);
+}
+static void eabs_f(EBuf *e){   /* float abs via mask (vm: fabs) */
+    epop1_xmm(e);
+    eput(e,0x48); eput(e,0xB8); er64(e,0x7FFFFFFFFFFFFFFFULL); /* mov rax,mask */
+    eput(e,0x66); eput(e,0x48); eput(e,0x0F); eput(e,0x6E); eput(e,0xC8); /* movq xmm1,rax */
+    eput(e,0x66); eput(e,0x0F); eput(e,0x54); eput(e,0xC1);   /* andpd xmm0,xmm1 */
+    epush_xmm(e);
+}
+/* min/max (same-typed operands only — vm keeps the winner's tag) */
+static void eminmax(EBuf *e, int is_max, char t){
+    epop_r10(e);                                    /* b */
+    epop_rax(e);                                    /* a */
+    if(t=='I'){
+        eput(e,0x4C); eput(e,0x39); eput(e,0xD0);   /* cmp rax,r10 */
+        /* min: a>=b -> b (cmovge); max: a<=b -> b (cmovle) */
+        eput(e,0x49); eput(e,0x0F); eput(e,is_max?0x4E:0x4D); eput(e,0xC2);
+    } else {
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xC2); /* movq xmm0,rax */
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xCA); /* movq xmm1,r10 */
+        eput(e,0x66); eput(e,0x0F); eput(e,0x2E); eput(e,0xC1);   /* ucomisd xmm0,xmm1 */
+        /* min: CF=0 (a>=b) -> b (cmovnc); max: CF=1 (a<b) -> b (cmovc) */
+        eput(e,0x49); eput(e,0x0F); eput(e,is_max?0x42:0x43); eput(e,0xC2);
+    }
+    epush_rax(e);
+}
+/* clamp(v,lo,hi) int-only (both comparisons signed, vm's v_num path) */
+static void eclamp_i(EBuf *e){
+    epop_r10(e);                                    /* hi */
+    epop_rax(e);                                    /* lo */
+    eput(e,0x50);                                   /* push rax (lo) */
+    epop_rax(e);                                    /* v */
+    eput(e,0x48); eput(e,0x3B); eput(e,0x04); eput(e,0x24); /* cmp rax,[rsp] */
+    eput(e,0x48); eput(e,0x0F); eput(e,0x4C); eput(e,0x04); eput(e,0x24); /* cmovl rax,[rsp] */
+    eput(e,0x4C); eput(e,0x39); eput(e,0xD0);       /* cmp rax,r10 */
+    eput(e,0x49); eput(e,0x0F); eput(e,0x4F); eput(e,0xC2); /* cmovg rax,r10 */
+    eput(e,0x48); eput(e,0x83); eput(e,0xC4); eput(e,0x08); /* add rsp,8 */
+    epush_rax(e);
+}
+
+/* dispatcher: bid -> native emission; 0 = unsupported (caller errors) */
+static int emit_builtin_x86(EBuf *code, int bid, int pc){
+    switch(bid){
+    case 3: { pop_ty(); pop_ty(); pop_ty();
+        int k=jit_stride_const(pc-1);
+        if(k>0) ebufload_k(code,k); else ecall_rt(code,RT_BUF_LOAD,3,3,1);
+        push_ty('I'); return 1; }
+    case 5: { pop_ty(); pop_ty(); pop_ty();
+        int k=jit_stride_const(pc-1);
+        if(k==4||k==8) ebufload_fk(code,k); else ecall_rt(code,RT_BUF_LOAD_F,3,3,1);
+        push_ty('F'); return 1; }
+    case 4: { pop_ty(); pop_ty(); pop_ty(); pop_ty();
+        int k = jit_pure_push(pc-1) ? jit_stride_const(pc-2) : -1;
+        if(k>0) ebufstore_k(code,k,0,'I'); else ecall_rt(code,RT_BUF_STORE,4,4,0);
+        return 1; }
+    case 6: { char tv=top_ty(); pop_ty(); pop_ty(); pop_ty(); pop_ty();
+        int k = jit_pure_push(pc-1) ? jit_stride_const(pc-2) : -1;
+        if(k==4||k==8) ebufstore_k(code,k,1,tv);
+        else ecall_rt(code, tv=='I'?RT_BUF_STORE_F_I:RT_BUF_STORE_F,4,4,0);
+        return 1; }
+    case 10: pop_ty(); elen(code); push_ty('I'); return 1;
+    case 11: { char t=top_ty(); pop_ty();
+        if(t=='F') eabs_f(code); else eabs_i(code);
+        push_ty(t); return 1; }
+    case 12: case 13: { char tb=top_ty(); pop_ty(); char ta=top_ty(); pop_ty();
+        if(ta!=tb) return 0;                 /* mixed: vm tag semantics, stays interpreted */
+        eminmax(code, bid==13, ta); push_ty(ta); return 1; }
+    case 14: { if(tysp<3 || ty[tysp-1]!='I' || ty[tysp-2]!='I' || ty[tysp-3]!='I') return 0;
+        pop_ty(); pop_ty(); pop_ty(); eclamp_i(code); push_ty('I'); return 1; }
+    case 26: { char t=top_ty(); pop_ty(); push_ty(t=='F'?'I':'F'); return 1; }  /* f64bits: tag flip only */
+    case 21: pop_ty(); pop_ty(); ecall_rt(code,RT_SAVE,2,2,0); return 1;
+    case 22: pop_ty(); ecall_rt(code,RT_LOAD,1,1,1); push_ty('I'); return 1;
+    case 25: pop_ty(); ecall_rt(code,RT_FNV1A,1,1,1); push_ty('I'); return 1;
+    case 27: { char t=top_ty(); pop_ty();
+        ecall_rt(code, t=='F'?RT_STRBUF_F:RT_STRBUF,1,1,1); push_ty('I'); return 1; }
+    case 28: pop_ty(); ecall_rt(code,RT_ARG,1,1,1); push_ty('I'); return 1;
+    case 29: pop_ty(); pop_ty(); pop_ty(); ecall_rt(code,RT_SLICE,3,3,1); push_ty('I'); return 1;
+    case 30: pop_ty(); ecall_rt(code,RT_MKSTR,1,1,1); push_ty('I'); return 1;
+    case 32: ecall_rt(code,RT_SYS_MS,0,0,1); push_ty('I'); return 1;
+    case 36: ecall_rt(code,RT_SYS_RAND,0,0,1); push_ty('I'); return 1;
+    }
+    return 0;
+}
+
+/* ---------------- fixups ---------------- *//* ---------------- fixups ---------------- */
 typedef struct { size_t off; int target; } Fixup;
 static Fixup *fix; static int nfix, fixcap;
 static void addfix(size_t off, int t){ if(nfix>=fixcap){ fixcap=fixcap?fixcap*2:256; fix=realloc(fix,(size_t)fixcap*sizeof(Fixup));} fix[nfix].off=off; fix[nfix].target=t; nfix++; }
@@ -261,10 +751,21 @@ static int jit_compile(EBuf *code){
           while(fi<nfunc && fn_cs[fi]==i){ cur=fi; fi++; }
           fn_of_instr[i]=cur;
       } }
+    /* NOTE: the .tbc symbol section carries the self-hosted compiler's own
+       globals too (incl. set<>/data<> ones the USER program never touches).
+       vm.c materializes them and moves on; the JIT does the same and only
+       rejects a set/data slot if user code actually reads/writes it
+       (lazy honesty: see cases 40/41). */
     nfix=0; ncfix=0;
-    /* prologue: push rbp; mov rbp,rsp; sub rsp,6144; lea r11,[rsp]; lea r9,[rsp+6144]; xor ebx,ebx */
+    /* prologue: push rbp; mov rbp,rsp; push rbx; sub rsp,6144; lea r11,[rsp];
+       lea r9,[rsp+6144]; xor ebx,ebx.
+       rbx is the generated code's operand-stack index AND a callee-saved
+       SysV register: it MUST be restored before returning to techbin-run's
+       main (its print loop keeps state there — clobbering it silently ate
+       float OUT lines). */
     eput(code,0x55);
     eput(code,0x48); eput(code,0x89); eput(code,0xE5);
+    eput(code,0x53);                                              /* push rbx */
     eput(code,0x48); eput(code,0x81); eput(code,0xEC); eimm32(code,6144);
     eput(code,0x4C); eput(code,0x8D); eput(code,0x1C); eput(code,0x24);          /* lea r11,[rsp] */
     eput(code,0x4C); eput(code,0x8D); eput(code,0x8C); eput(code,0x24); eimm32(code,6144); /* lea r9,[rsp+6144] */
@@ -284,7 +785,8 @@ static int jit_compile(EBuf *code){
             tysp = 0;   /* functions are independent frames: reset the type stack */
             eput(code,0x55);                                              /* push rbp */
             eput(code,0x48); eput(code,0x89); eput(code,0xE5);            /* mov rbp,rsp */
-            eput(code,0x41); eput(code,0x53);                             /* push r11 */
+            eput(code,0x41); eput(code,0x53);                             /* push r11 (locals base) */
+            eput(code,0x41); eput(code,0x51);                             /* push r9  (loop-stack base) */
             eput(code,0x48); eput(code,0x81); eput(code,0xEC); eimm32(code,fr); /* sub rsp,fr */
             eput(code,0x4C); eput(code,0x8D); eput(code,0x1C); eput(code,0x24);  /* lea r11,[rsp] */
             eput(code,0x4C); eput(code,0x8D); eput(code,0x8C); eput(code,0x24); eimm32(code,fr); /* lea r9,[rsp+fr] */
@@ -306,6 +808,12 @@ static int jit_compile(EBuf *code){
             case 0: { /* CONST */
                 if(cp_t[a]==0){ eput(code,0x48); eput(code,0xB8); er64(code,(uint64_t)cp_i[a]); epush_rax(code); push_ty('I'); break; }
                 if(cp_t[a]==1){ uint64_t bits; memcpy(&bits,&cp_f[a],8); eput(code,0x48); eput(code,0xB8); er64(code,bits); epush_rax(code); push_ty('F'); break; }
+                if(cp_t[a]==2){ /* L1 string const: runner materializes; load rt->strtab[a] */
+                    eput(code,0x48); eput(code,0x8B); eput(code,0x81); eimm32(code,(int32_t)(nsym*8));  /* mov rax,[rcx+nsym*8] */
+                    eput(code,0x48); eput(code,0x8B); eput(code,0x80); eimm32(code,192);              /* mov rax,[rax+192] strtab */
+                    eput(code,0x48); eput(code,0x8B); eput(code,0x80); eimm32(code,(int32_t)(a*8));   /* mov rax,[rax+a*8] */
+                    epush_rax(code); push_ty('I'); break; }
+                if(cp_t[a]==3){ eput(code,0x31); eput(code,0xC0); epush_rax(code); push_ty('I'); break; }  /* null */
                 fprintf(stderr,"techbin: const tag %d unsupported at instr %d\n",cp_t[a],i); return 0; }
             case 1: case 6: epop_rax(code); pop_ty(); break;                /* DROP */
             case 2: { char t=top_ty(); epop_rax(code); epush_rax(code); epush_rax(code); push_ty(t); push_ty(t); break; }/* DUP */
@@ -313,12 +821,18 @@ static int jit_compile(EBuf *code){
                 char tb=top_ty(); pop_ty(); char ta=top_ty(); pop_ty();
                 epop_rax(code); epop_r10(code); epush_rax(code); epush_r10(code);
                 push_ty(tb); push_ty(ta); break; }
-            case 4: { /* ROT: [x y z] -> [y z x] */
+            case 4: { /* ROT: [x y z] -> [y z x].
+                         L1 fix: r11 is the locals base, never scratch;
+                         use the C stack for the third value instead. */
                 char tz=top_ty(); pop_ty(); char tyy=top_ty(); pop_ty(); char tx=top_ty(); pop_ty();
-                epop_rax(code);   /* z */
-                epop_r10(code);   /* y */
-                epop_r11(code);   /* x */
-                epush_r10(code); epush_rax(code); epush_r11(code);
+                epop_rax(code);                 /* z */
+                epop_r10(code);                 /* y */
+                eput(code,0x50);                /* push rax (z) */
+                epop_rax(code);                 /* x */
+                epush_r10(code);                /* y */
+                eput(code,0x41); eput(code,0x5A); /* pop r10 (z) */
+                epush_r10(code);                /* z */
+                epush_rax(code);                /* x */
                 push_ty(tyy); push_ty(tz); push_ty(tx); break; }
             case 8:  { /* add */
                 char tb=top_ty(); pop_ty(); char ta=top_ty(); pop_ty();
@@ -442,11 +956,13 @@ static int jit_compile(EBuf *code){
             case 40: { /* GVLOAD addr -> glob[slot] */
                 int s=glob_slot((int64_t)a);
                 if(s<0){ fprintf(stderr,"techbin: unknown global addr %d\n",a); return 0; }
+                if(sym_kind[s]==4){ fprintf(stderr,"techbin: set/data global USED at addr %d unsupported natively\n",a); return 0; }
                 eput(code,0x48); eput(code,0x8B); eput(code,0x81); eimm32(code,(int32_t)(s*8));
                 epush_rax(code); push_ty(sym_float[s]?'F':'I'); break; }
             case 41: { /* GVSTORE addr: glob[slot] = pop */
                 int s=glob_slot((int64_t)a);
                 if(s<0){ fprintf(stderr,"techbin: unknown global addr %d\n",a); return 0; }
+                if(sym_kind[s]==4){ fprintf(stderr,"techbin: set/data global USED at addr %d unsupported natively\n",a); return 0; }
                 pop_ty();
                 epop_rax(code);
                 eput(code,0x48); eput(code,0x89); eput(code,0x81); eimm32(code,(int32_t)(s*8)); break; }
@@ -489,7 +1005,10 @@ static int jit_compile(EBuf *code){
                     static const uint8_t o[]={0xF2,0x0F,0x51,0xC0};
                     efloat_un(code,t,o,4); push_ty('F'); break;
                 }
-                if(a<53){ fprintf(stderr,"techbin: builtin %d unsupported at instr %d\n",a,i); return 0; }
+                if(a<53){ /* L1: hot builtins lower natively (exact vm semantics) */
+                    if(!emit_builtin_x86(code,a,i)){
+                        fprintf(stderr,"techbin: builtin %d unsupported at instr %d\n",a,i); return 0; }
+                    break; }
                 int fid=a-53;
                 for(int ai=0; ai<fn_ac[fid]; ai++) pop_ty();
                 eput(code,0xE8); addcfix(code->n, fn_cs[fid]); eimm32(code,0);   /* call rel32 */
@@ -499,6 +1018,7 @@ static int jit_compile(EBuf *code){
                 int fid=fn_of_instr[i];
                 int fr = (fid>=0 ? fn_nl[fid]*8+2048 : 6144);
                 eput(code,0x48); eput(code,0x81); eput(code,0xC4); eimm32(code,fr); /* add rsp,fr */
+                eput(code,0x41); eput(code,0x59);                    /* pop r9  (caller's loop base) */
                 eput(code,0x41); eput(code,0x5B);                    /* pop r11 */
                 eput(code,0x5D);                                     /* pop rbp */
                 eput(code,0xC3);                                     /* ret */
@@ -514,14 +1034,19 @@ static int jit_compile(EBuf *code){
                 break; }
             case 50: { char t=top_ty(); pop_ty(); epop_rax(code); if(t=='F') eout_f(code); else eout(code); break; }
             case 51: break; /* NOP */
-            case 52: /* HALT: mov rsp,rbp; pop rbp; ret */
-                eput(code,0x48); eput(code,0x89); eput(code,0xEC);
-                eput(code,0x5D);
+            case 52: /* HALT: rsp=rbp-8; pop rbx; pop rbp; ret */
+                eput(code,0x48); eput(code,0x8D); eput(code,0x65); eput(code,0xF8); /* lea rsp,[rbp-8] */
+                eput(code,0x5B);                                     /* pop rbx */
+                eput(code,0x5D);                                     /* pop rbp */
                 eput(code,0xC3);
                 break;
             default: fprintf(stderr,"techbin: op %d unsupported at instr %d\n",op,i); return 0;
         }
     }
+    /* trailing fallthrough: same epilogue as HALT */
+    eput(code,0x48); eput(code,0x8D); eput(code,0x65); eput(code,0xF8);
+    eput(code,0x5B);
+    eput(code,0x5D);
     eput(code,0xC3);
     /* patch branches */
     for(int k=0;k<nfix;k++){
@@ -1261,6 +1786,10 @@ int main(int argc, char **argv){
         fseek(f,0,SEEK_END); long n=ftell(f); fseek(f,0,SEEK_SET);
         uint8_t *whole=malloc((size_t)n); if(fread(whole,1,(size_t)n,f)!=(size_t)n) return 1; fclose(f);
         if(memcmp(whole,"TECHBIN\0",8)){ fprintf(stderr,"techbin-run: bad header\n"); return 1; }
+        int ver=whole[16] | (whole[17]<<8);   /* de-facto header layout: writer's hdr[] is offset by 8 */
+        int arch=whole[18];
+        if(arch!=1){ fprintf(stderr,"techbin-run: blob targets arch %d; this host runs arch 1 (x86-64)\n",arch); return 1; }
+        if(ver!=1 && ver!=2){ fprintf(stderr,"techbin-run: unsupported blob version %d\n",ver); return 1; }
         size_t p=32;
         uint64_t meta_n=0; for(int i=0;i<8;i++) meta_n|=((uint64_t)whole[p+i])<<(8*i); p+=8; p+=meta_n;
         uint64_t tbc_n=0;  for(int i=0;i<8;i++) tbc_n |=((uint64_t)whole[p+i])<<(8*i); p+=8; p+=tbc_n;
@@ -1268,19 +1797,71 @@ int main(int argc, char **argv){
         uint8_t *nat=whole+p;
         int64_t ng; if(nat_n<8){ fprintf(stderr,"techbin-run: empty native section\n"); return 1; }
         memcpy(&ng, nat, 8);
-        size_t code_len = nat_n - 8;
+        size_t hlen=8;
+        static int64_t gkinds[65536], gsizes[65536];
+        static int64_t strvals[65536];   /* materialized string consts by cp index */
+        int64_t nstr=0;
+        if(ver>=2){
+            hlen += (size_t)ng*16;
+            for(int64_t i=0;i<ng;i++){
+                memcpy(&gkinds[i], nat+8+i*16, 8);
+                memcpy(&gsizes[i], nat+8+i*16+8, 8);
+            }
+            memcpy(&nstr, nat+hlen, 8); hlen += 8;
+            for(int64_t i=0;i<nstr;i++){
+                int64_t ix, L;
+                memcpy(&ix, nat+hlen, 8); hlen+=8;
+                memcpy(&L,  nat+hlen, 8); hlen+=8;
+                JObj *o=jobj_new(L, JK_STR); if(L>0){ memcpy(o->bytes, nat+hlen, (size_t)L); hlen+=(size_t)L; }
+                if(ix>=0 && ix<65536) strvals[ix]=(int64_t)o;
+            }
+        }
+        size_t code_len = nat_n - hlen;
         void *mem=mmap(NULL, code_len, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
-        memcpy(mem, nat+8, code_len);
+        memcpy(mem, nat+hlen, code_len);
         if(mprotect(mem, code_len, PROT_READ|PROT_EXEC)){ perror("mprotect"); return 1; }
         int64_t *stack=calloc(1<<20,8);
         int64_t *out=calloc(4096,8);
         uint8_t *flags=calloc(4096,1);
         int64_t outn=0;
-        int64_t *glob=calloc((size_t)(ng>0?ng:1),8);
+        int64_t *glob=calloc((size_t)(ng>0?ng:1)+1,8);
+        /* L1 runtime: helper table + program args + object globals */
+        static JRt R; memset(&R,0,sizeof R);
+        R.fn[RT_BUF_LOAD]=(int64_t(*)(void*))rt_buf_load;
+        R.fn[RT_BUF_STORE]=(int64_t(*)(void*))rt_buf_store;
+        R.fn[RT_BUF_LOAD_F]=(int64_t(*)(void*))rt_buf_load_f;
+        R.fn[RT_BUF_STORE_F]=(int64_t(*)(void*))rt_buf_store_f;
+        R.fn[RT_BUF_STORE_F_I]=(int64_t(*)(void*))rt_buf_store_f_i;
+        R.fn[RT_BUF_STORE_GROW]=(int64_t(*)(void*))rt_buf_store_grow;
+        R.fn[RT_ARG]=(int64_t(*)(void*))rt_arg;
+        R.fn[RT_STRBUF]=(int64_t(*)(void*))rt_strbuf;
+        R.fn[RT_STRBUF_F]=(int64_t(*)(void*))rt_strbuf_f;
+        R.fn[RT_MKSTR]=(int64_t(*)(void*))rt_mkstr;
+        R.fn[RT_SLICE]=(int64_t(*)(void*))rt_slice;
+        R.fn[RT_LOAD]=(int64_t(*)(void*))rt_load;
+        R.fn[RT_SAVE]=(int64_t(*)(void*))rt_save;
+        R.fn[RT_FNV1A]=(int64_t(*)(void*))rt_fnv1a;
+        R.fn[RT_SYS_MS]=(int64_t(*)(void*))rt_sys_ms;
+        R.fn[RT_SYS_RAND]=(int64_t(*)(void*))rt_sys_rand;
+        R.strtab=strvals;
+        R.pargv=argv+3; R.pargc=argc-3; if(R.pargc<0) R.pargc=0;
+        if(ver>=2) for(int64_t i=0;i<ng;i++){
+            if(gkinds[i]==2) glob[i]=(int64_t)jobj_new(gsizes[i], JK_BUF);  /* buf */
+            else if(gkinds[i]==3) glob[i]=(int64_t)jobj_new(0, JK_STR);      /* str */
+        }
+        glob[ng]=(int64_t)&R;                 /* shim table entry point */
         jitfn fn=(jitfn)mem;
         fn(stack, out, &outn, glob, flags);
         for(int64_t i=0;i<outn;i++){
+            JObj *o = flags[i] ? NULL : jobj_of(out[i]);
             if(flags[i]) printf("%.6g\n", (double)*(double*)(&out[i]));
+            else if(o && o->kind==JK_STR){ putchar(34); if(o->len>0) fwrite(o->bytes,1,(size_t)o->len,stdout); putchar(34); putchar(10); }
+            else if(o){ /* buf[1, 2, ...]: vm fmt exactly (48-byte cap) */
+                int64_t n = o->len < 48 ? o->len : 48;
+                fputs("buf[", stdout);
+                for(int64_t k=0;k<n;k++){ if(k) fputs(", ", stdout); printf("%u", o->bytes[k]); }
+                if(o->len > n) fputs("\xE2\x80\xA6", stdout);
+                puts("]"); }
             else printf("%lld\n",(long long)out[i]);
         }
         munmap(mem, code_len);
@@ -1292,17 +1873,26 @@ int main(int argc, char **argv){
     FILE *f=fopen(argv[2],"wb"); if(!f){ fprintf(stderr,"techbin: cannot write %s\n",argv[2]); return 1; }
     fwrite("TECHBIN\0",1,8,f);
     uint8_t hdr[24]={0};
-    hdr[8]=1; hdr[9]=0;            /* version 1 */
+    hdr[8]=2; hdr[9]=0;            /* version 2: native section carries per-symbol meta (L1) */
     hdr[10]=1; hdr[11]=0;          /* arch 1 = x86-64 */
     hdr[16]=3; hdr[17]=0;          /* section count 3 */
     fwrite(hdr,1,24,f);
     uint64_t z=0;
     fwrite(&z,8,1,f);              /* meta len */
     fwrite(&z,8,1,f);              /* tbc len */
-    uint64_t nc=code.n+8;
+    int64_t nstr=0; for(int i=0;i<ncp;i++) if(cp_t[i]==2) nstr++;
+    uint64_t strbytes=0; for(int i=0;i<ncp;i++) if(cp_t[i]==2) strbytes+=16+(uint64_t)cp_sn[i];
+    uint64_t nc=code.n+8+(uint64_t)nsym*16+8+strbytes;
     fwrite(&nc,8,1,f);
     int64_t g=nsym;
     fwrite(&g,8,1,f);
+    for(int i=0;i<nsym;i++){ int64_t kd=sym_kind[i], sz=sym_bsz[i];
+        fwrite(&kd,8,1,f); fwrite(&sz,8,1,f); }
+    fwrite(&nstr,8,1,f);
+    for(int i=0;i<ncp;i++) if(cp_t[i]==2){
+        int64_t ix=i, l=cp_sn[i]; fwrite(&ix,8,1,f); fwrite(&l,8,1,f);
+        if(l>0) fwrite(cp_sb[i],1,(size_t)l,f);
+    }
     fwrite(code.b,1,code.n,f);
     fclose(f);
     fprintf(stderr,"techbin: %s -> %s (%zu bytes of native code)\n", argv[1], argv[2], code.n);

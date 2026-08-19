@@ -77,6 +77,42 @@ bench-interp: build
 	@bash -c 'time $(VM) build/bench_int.tbc' 2>&1 | sed 's/^/bench_int:  /'
 	@bash -c 'time $(VM) build/fbench.tbc' 2>&1 | sed 's/^/fbench:    /'
 
+# ---------------- L1: JIT builtin runtime ----------------------------------
+# L1 gate: the native builtin runtime must reproduce the C machine's OUT
+# stream byte for byte across the hot-builtin suite — buffer loads/stores
+# at constant strides 1/2/4/8 (in-range fast path, OOB->0, buf<> growth
+# through the helper), f32/f64 buffer ops with cvt semantics, len, abs,
+# min, max, clamp, f64bits, strbuf, arg, slice, mkstr, save, load, fnv1a,
+# sys_ms, sys_rand, string constants, object globals, program args, and
+# function calls with locals running beside loops (the r9/r11 saves).
+test-jit-builtin: build
+	./techc compile tests/jit_builtins_test.tech -o build/jbt.tbc
+	$(VM) build/jbt.tbc jitarg > build/jbt_vm.txt
+	bootstrap/stage0/techbin build/jbt.tbc build/jbt.techbin
+	bootstrap/stage0/techbin techbin-run build/jbt.techbin jitarg > build/jbt_jit.txt
+	cmp build/jbt_vm.txt build/jbt_jit.txt && echo "test-jit-builtin: native OUT == vm OUT ($$(wc -l < build/jbt_jit.txt) lines)"
+	python3 tests/expect.py build/jbt_jit.txt \
+	  392960 4203 -397 123456789 -7 -31072 44 0 0 987654321 -5 24 4096 47168 \
+	  3.25 3.14159 7 99 2.5 0.25 3 7 2.5 3.5 10 0 5 4609434218613702656 \
+	  -4611686018427387904 2801781105 3398287155 3398287155 6 2166136261 \
+	  14 1037539103 2166136261 2327500324 0 1 1 1804289383 '"done"'
+	@for t in bench_int fbench; do \
+	  ./techc compile examples/$$t.tech -o build/$$t.tbc >/dev/null; \
+	  bootstrap/stage0/techbin build/$$t.tbc build/$$t.techbin >/dev/null 2>&1; \
+	  $(VM) build/$$t.tbc > build/$$t.vm.txt; \
+	  bootstrap/stage0/techbin techbin-run build/$$t.techbin > build/$$t.jit.txt; \
+	  cmp build/$$t.vm.txt build/$$t.jit.txt && echo "parity $$t: native == vm"; \
+	done
+
+bench-native: build
+	@./techc compile examples/bench_int.tech -o build/bench_int.tbc >/dev/null
+	@./techc compile examples/fbench.tech -o build/fbench.tbc >/dev/null
+	@bootstrap/stage0/techbin build/bench_int.tbc build/bench_int.techbin >/dev/null 2>&1
+	@bootstrap/stage0/techbin build/fbench.tbc build/fbench.techbin >/dev/null 2>&1
+	@echo "== native wall-clock (.techbin x86-64, L1 builtin runtime) =="
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.techbin' 2>&1 | sed 's/^/bench_int:  /'
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/fbench.techbin' 2>&1 | sed 's/^/fbench:    /'
+
 # ---------------- evolution-plan verification battery ----------------
 # Each target compiles with the self-hosted compiler and checks the
 # module's deterministic self-test output on the C machine.
