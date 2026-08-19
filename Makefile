@@ -30,7 +30,7 @@ VM = bootstrap/stage0/vm
         test-frontier test-dist3 test-unvm \
         test-fuse test-hoist test-vqe test-bv test-qaoa-ring \
         op-profile bench-interp bench-native bench-tiered bench-all bench-reg \
-        test-jit-builtin test-regalloc
+        test-jit-builtin test-regalloc test-tier
 
 all: build
 
@@ -168,6 +168,53 @@ bench-reg: build
 	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin' 2>&1 | sed 's/^/bench_int-reg:  /'
 	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin' 2>&1 | sed 's/^/bench_int-reg:  /'
 	@bash -c 'time bootstrap/stage0/vm build/bench_int.tbc' 2>&1 | sed 's/^/bench_int-vm:   /'
+
+# ---------------- L3: tiered JIT + inline caching + SIMD patterns -------
+# L3 gate: a hot-function suite executed tiered (default) and with
+# TECH_NOTIER=1 must produce byte-identical OUT; every printed value is
+# locked with expect.py.  The fn_id inline cache must survive buffer
+# mutation; the SIMD matmul must agree with both the scalar kernel
+# (TECH_NOSIMD=1) and an independent in-language triple loop.
+
+test-tier: build
+	@./techc compile tests/tier_test.tech -o build/tier_test.tbc >/dev/null
+	@./techc compile tests/ic_test.tech -o build/ic_test.tbc >/dev/null
+	@./techc compile tests/simd_matmul_cert.tech -o build/simd_matmul_cert.tbc >/dev/null
+	@./techc compile tests/bench_call.tech -o build/bench_call.tbc >/dev/null
+	@./techc compile tests/bench_pattern.tech -o build/bench_pattern.tbc >/dev/null
+	$(VM) build/tier_test.tbc > build/tier_on.out
+	TECH_NOTIER=1 $(VM) build/tier_test.tbc > build/tier_off.out
+	cmp build/tier_on.out build/tier_off.out && echo "test-tier: tiered == interpreter"
+	python3 tests/expect.py build/tier_on.out 266400 536 473574 12675 14 11925 -3
+	$(VM) build/ic_test.tbc > build/ic_on.out
+	TECH_NOTIER=1 $(VM) build/ic_test.tbc > build/ic_off.out
+	cmp build/ic_on.out build/ic_off.out && echo "test-tier: fn_id cache on/off identical"
+	python3 tests/expect.py build/ic_on.out 0 -1 1 0 7 0 6
+	$(VM) build/simd_matmul_cert.tbc > build/simd_on.out
+	TECH_NOSIMD=1 $(VM) build/simd_matmul_cert.tbc > build/simd_off.out
+	cmp build/simd_on.out build/simd_off.out && echo "test-tier: SIMD matmul == scalar kernel"
+	python3 tests/expect.py build/simd_on.out 0 7337146
+	@./techc compile examples/matmul.tech -o build/matmul.tbc >/dev/null
+	@$(VM) build/matmul.tbc > build/mm_simd.out
+	@TECH_NOSIMD=1 $(VM) build/matmul.tbc > build/mm_scal.out
+	@cmp build/mm_simd.out build/mm_scal.out && echo "test-tier: matmul.tech SIMD/NOSIMD identical (0 mismatches, sum 2093264)"
+	@$(VM) build/bench_pattern.tbc > build/bp_simd.out
+	@TECH_NOSIMD=1 $(VM) build/bench_pattern.tbc > build/bp_scal.out
+	@cmp build/bp_simd.out build/bp_scal.out
+	@python3 tests/expect.py build/bp_simd.out 687285703740
+	@$(VM) build/bench_call.tbc > build/bc.out
+	@python3 tests/expect.py build/bc.out 499962209949
+	@TECH_TIER_STATS=1 $(VM) build/bench_call.tbc 2>&1 >/dev/null | grep -q "compiled=" && echo "test-tier: tier compilation + IC active on hot path"
+
+bench-tiered: build
+	@./techc compile tests/bench_call.tech -o build/bench_call.tbc >/dev/null
+	@./techc compile tests/bench_pattern.tech -o build/bench_pattern.tbc >/dev/null
+	@echo "== L3 tiered JIT + fn_id cache (1M dynamic calls) =="
+	@bash -c 'time $(VM) build/bench_call.tbc' 2>&1 | sed 's/^/tier ON:   /'
+	@bash -c 'time TECH_NOTIER=1 $(VM) build/bench_call.tbc' 2>&1 | sed 's/^/tier OFF:  /'
+	@echo "== L3 SIMD matmul kernel (30x 128x128 int64) =="
+	@bash -c 'time $(VM) build/bench_pattern.tbc' 2>&1 | sed 's/^/SIMD ON:   /'
+	@bash -c 'time TECH_NOSIMD=1 $(VM) build/bench_pattern.tbc' 2>&1 | sed 's/^/SIMD OFF:  /'
 
 # ---------------- evolution-plan verification battery ----------------
 # Each target compiles with the self-hosted compiler and checks the

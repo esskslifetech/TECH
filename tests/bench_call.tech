@@ -1,0 +1,16 @@
+# bench_call.tech — L3 benchmark: dynamic calls.
+#
+# Per plan bench_call: a hot loop of call_fn(fn_id("f"), $i) — every
+# iteration exercises the fn_id inline cache, the frame pool, and (after
+# ~100 calls) the tier-1 native body of f.  run with/without TECH_NOTIER
+# to separate the effects (see make bench-tiered).
+
+FUNC f(x : int<64>) : int<64> {
+    RETURN ((x % 1009) * (x % 1009) + x) % 1000003
+}
+
+DECL r : int<64> = 0
+FLOW lp ...[0..1000000] {
+    r = r + call_fn(fn_id("f"), $i)
+}
+YIELD r

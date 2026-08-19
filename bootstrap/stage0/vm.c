@@ -833,6 +833,10 @@ static void thread_fork_join(VMState *S) {
 static V *bout; static int bnout, boutcap;
 
 /* S2: invoke user function fid with one argument (handler / dynamic call) */
+/* L3 frame pool (defined with the tier machinery below) */
+static V *frame_alloc(int nloc);
+static void frame_free(V *fr);
+
 static void call_user(VMState *S, int fid, int64_t arg) {
     int nloc = fn_nl[fid];
     if (S->fp + 1 >= S->fcap) {
@@ -841,15 +845,669 @@ static void call_user(VMState *S, int fid, int64_t arg) {
         memset(S->frames + S->fcap, 0, (size_t)(nf - S->fcap) * sizeof(V *));
         S->fcap = nf;
     }
-    V *fr = malloc((size_t)(nloc ? nloc : 1) * sizeof(V));
+    V *fr = frame_alloc(nloc);
     for (int i = 0; i < nloc; i++) fr[i] = v_int(0);
     fr[0] = v_int(arg);
     cr_push(S, S->ip, S->fp);
-    if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+    if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
     S->frames[S->fp + 1] = fr;
     S->fp++;
     S->ip = fn_cs[fid];
 }
+
+/* ------------------------------------------------------------------ */
+/* L3: tiered execution + inline caching + SIMD patterns (plan L3)    */
+/* ------------------------------------------------------------------ */
+/* Three cooperating pieces, all call-boundary / load-time, all       */
+/* gated by TECH_TIER1 (x86-64 + GNUC). Set TECH_NOTIER=1 at runtime  */
+/* (or -DTECH_NOTIER at compile time) to disable tiering; TECH_NOIC=1 */
+/* disables only the fn_id inline cache; TECH_NOSIMD=1 disables the   */
+/* vector matmul kernel.  Semantics are invisible in every mode:      */
+/*                                                                    */
+/*  1) FRAME POOL (also used by non-tier builds): per-call local      */
+/*     frames are recycled through a per-thread free list instead of  */
+/*     malloc/free.  Every frame is still fully re-initialised by     */
+/*     the caller, so contents are identical.                         */
+/*                                                                    */
+/*  2) fn_id INLINE CACHE (bid 52): each call site memoises           */
+/*     (obj*,len,bytes)->fid.  The memo is verify-on-hit (memcmp),    */
+/*     so buffer mutation is handled exactly; on miss the original    */
+/*     strcmp scan runs and the entry is refreshed.                   */
+/*                                                                    */
+/*  3) TIER-1 JIT: a per-function call counter promotes a function    */
+/*     at TIER_THRESH (default 100) calls to native code, when the    */
+/*     body is in the pure-int whitelist (no CALL/loops/float-only/   */
+/*     OUT/pattern/thread ops).  The operand stack stays in V cells   */
+/*     in memory, so a failed GVLOAD type guard simply returns the    */
+/*     resume ip and the interpreter continues mid-function with the  */
+/*     exact same state ("deopt = resume", never re-execution of a    */
+/*     side effect: GVSTORE of the same value twice is idempotent).   */
+/*                                                                    */
+/*  4) SIMD matmul: PATTERN(0,4) gets an AVX-512DQ / AVX2 int64       */
+/*     kernel selected at runtime (__builtin_cpu_supports), only      */
+/*     when every read is in-bounds and C aliases neither A nor B;    */
+/*     otherwise the original scalar loop runs.                       */
+/* ------------------------------------------------------------------ */
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(TECH_NOTIER)
+#define TECH_TIER1 1
+#include <sys/mman.h>
+#include <immintrin.h>
+#else
+#define TECH_TIER1 0
+#endif
+
+/* ---- frame pool (unconditional: it is a pure allocation cache) ---- */
+#define FRAME_POOL_CLASSES 65     /* nloc 0..64 pooled; larger -> malloc */
+#define FRAME_POOL_MAX     128    /* per-class cached frames */
+static __thread V **frame_pool[FRAME_POOL_CLASSES];
+static __thread int frame_pool_n[FRAME_POOL_CLASSES];
+
+static V *frame_alloc(int nloc) {
+    if (nloc < 0) nloc = 0;
+    if (nloc < FRAME_POOL_CLASSES && frame_pool_n[nloc] > 0)
+        return frame_pool[nloc][--frame_pool_n[nloc]];
+    char *raw = malloc(16 + (size_t)(nloc ? nloc : 1) * sizeof(V));
+    *(int64_t *)raw = nloc;
+    return (V *)(raw + 16);
+}
+static void frame_free(V *fr) {
+    if (!fr) return;
+    char *raw = (char *)fr - 16;
+    int64_t nloc = *(int64_t *)raw;
+    if (nloc >= 0 && nloc < FRAME_POOL_CLASSES) {
+        if (!frame_pool[nloc]) frame_pool[nloc] = calloc(FRAME_POOL_MAX, sizeof(V *));
+        if (frame_pool_n[nloc] < FRAME_POOL_MAX) {
+            frame_pool[nloc][frame_pool_n[nloc]++] = fr;
+            return;
+        }
+    }
+    free(raw);
+}
+
+#if TECH_TIER1
+/* ---- tier manager state ----------------------------------------- */
+typedef int64_t (*TierFn)(VMState *, V *);
+typedef struct { volatile int st; int count; int maxd; void *code; } TierEnt;
+static TierEnt *tier_tab = NULL;
+static int *fn_end = NULL;
+static int tier_ready = 0;
+static int tier_thresh = 100;    /* plan L3: ~100 calls (overridable)  */
+static int tier_noic = 0;
+static long tier_ncompile = 0, tier_ndeopt = 0, tier_nexec = 0;
+static int have_avx2 = 0, have_avx512dq = 0;
+
+/* fn_id inline cache: one memo slot per call site (site = ip of CALL) */
+typedef struct { Obj *obj; int64_t len; int64_t fid; uint8_t bytes[64]; } ICE;
+static ICE *ic52 = NULL;
+static int ic52n = 0;
+static long ic_hits = 0, ic_miss = 0;
+
+/* ---- x86-64 emitter ---------------------------------------------- */
+typedef struct {
+    uint8_t *buf; size_t len, cap; int oom;
+    uint32_t *fxip; size_t *fxpos; int *fxkind; int nfx, fxcap;
+    size_t dstub[64]; int ndstub;   /* guard-deopt stub offsets */
+} CB;
+
+static void cb_put(CB *c, const void *p, size_t n) {
+    if (c->len + n > c->cap) { c->oom = 1; return; }
+    memcpy(c->buf + c->len, p, n); c->len += n;
+}
+static void cb1(CB *c, uint8_t v) { cb_put(c, &v, 1); }
+static void cb4(CB *c, uint32_t v) { cb_put(c, &v, 4); }
+static void cb8(CB *c, uint64_t v) { cb_put(c, &v, 8); }
+#define E(c, ...) do { const uint8_t _b[] = { __VA_ARGS__ }; cb_put((c), _b, sizeof _b); } while (0)
+
+static void cb_patch(CB *c, size_t pos, size_t dst) {
+    uint32_t rel = (uint32_t)((int64_t)dst - (int64_t)(pos + 4));
+    if (pos + 4 <= c->cap) memcpy(c->buf + pos, &rel, 4);
+}
+/* fixup kinds: 0 = branch to instruction ip, 1 = guard deopt (stub), 2 = common tail */
+static void cb_fx(CB *c, int kind, uint32_t ip) {
+    if (c->nfx >= c->fxcap) {
+        c->fxcap = c->fxcap ? c->fxcap * 2 : 32;
+        c->fxip = realloc(c->fxip, c->fxcap * 4);
+        c->fxpos = realloc(c->fxpos, c->fxcap * sizeof(size_t));
+        c->fxkind = realloc(c->fxkind, c->fxcap * sizeof(int));
+    }
+    c->fxkind[c->nfx] = kind; c->fxip[c->nfx] = ip; c->fxpos[c->nfx] = c->len - 4; c->nfx++;
+}
+
+/* micro-op model: the tier compiler first EXPANDS each (possibly fused)
+   instruction into <= 2 micro-ops; one walker validates + measures stack
+   depth, one emits machine code. */
+enum {
+    M_IMM, M_LDL, M_STL, M_GVL, M_GVS, M_BIN, M_UN,
+    M_DUP, M_OVER, M_SWAP, M_ROT, M_NIP, M_DROP,
+    M_JMP, M_JCC, M_RET
+};
+typedef struct { uint8_t kind; int64_t x; int y; } Micro;
+
+static int tier_arith_ok(int op) {
+    switch (op) {
+        case 8: case 9: case 10: case 12: case 18: case 19: case 20:
+        case 22: case 23: case 24: case 25: case 26: case 27: case 28:
+        case 29: case 30: case 31: case 56: case 57: case 58:
+            return 1;
+    }
+    return 0;
+}
+/* load-member of a fused pair at instruction i (op 40/59/240/0-int) */
+static int tier_ldmem(int i, Micro *ms, int *n) {
+    int k = co_op[i], a = co_a[i];
+    if (k == 240) { ms[(*n)++] = (Micro){ M_IMM, a, 0 }; return 0; }
+    if (k == 0) { if (cp_t[a] != 0) return -1; ms[(*n)++] = (Micro){ M_IMM, cp_i[a], 0 }; return 0; }
+    if (k == 59) { ms[(*n)++] = (Micro){ M_LDL, a, 0 }; return 0; }
+    if (k == 40) { if (sym_kind[a]) return -1; ms[(*n)++] = (Micro){ M_GVL, a, 0 }; return 0; }
+    return -1;
+}
+/* expand instruction ip into micro-ops; -1 = not in the tier whitelist */
+static int tier_expand(int ip, Micro *ms) {
+    int op = co_op[ip], a = co_a[ip], b = co_b[ip];
+    int n = 0;
+    switch (op) {
+        case 0:   if (cp_t[a] != 0) return -1; ms[n++] = (Micro){ M_IMM, cp_i[a], 0 }; break;
+        case 240: ms[n++] = (Micro){ M_IMM, a, 0 }; break;
+        case 1: case 6: case 43: case 45: ms[n++] = (Micro){ M_DROP, 0, 0 }; break;
+        case 2:   ms[n++] = (Micro){ M_DUP, 0, 0 }; break;
+        case 3:   ms[n++] = (Micro){ M_SWAP, 0, 0 }; break;
+        case 4:   ms[n++] = (Micro){ M_ROT, 0, 0 }; break;
+        case 5:   ms[n++] = (Micro){ M_OVER, 0, 0 }; break;
+        case 7:   ms[n++] = (Micro){ M_NIP, 0, 0 }; break;
+        case 42:  ms[n++] = (Micro){ M_DROP, 0, 0 }; ms[n++] = (Micro){ M_IMM, 0, 0 }; break;
+        case 44:  ms[n++] = (Micro){ M_IMM, 0, 0 }; break;
+        case 46: case 51: break;                     /* nop */
+        case 8: case 9: case 10: case 12: case 18: case 19: case 20:
+        case 22: case 23: case 24: case 25: case 26: case 27: case 28:
+        case 29: case 30: case 31: case 56: case 57: case 58:
+            ms[n++] = (Micro){ M_BIN, op, 0 }; break;
+        case 15: case 16: case 17: case 21: case 55:
+            ms[n++] = (Micro){ M_UN, op, 0 }; break;
+        case 32: case 39: ms[n++] = (Micro){ M_JMP, a, 0 }; break;
+        case 33: case 34: ms[n++] = (Micro){ M_JCC, a, op }; break;
+        case 36: ms[n++] = (Micro){ M_RET, 0, 0 }; break;
+        case 40: if (sym_kind[a]) return -1; ms[n++] = (Micro){ M_GVL, a, 0 }; break;
+        case 41: if (sym_kind[a]) return -1; ms[n++] = (Micro){ M_GVS, a, 0 }; break;
+        case 59: ms[n++] = (Micro){ M_LDL, a, 0 }; break;
+        case 60: ms[n++] = (Micro){ M_STL, a, 0 }; break;
+        /* fused leaders (L0 superinstructions) expanded to their primitives */
+        case 73: ms[n++] = (Micro){ M_IMM, a, 0 }; ms[n++] = (Micro){ M_BIN, b, 0 }; break;
+        case 74: ms[n++] = (Micro){ M_IMM, cp_i[a], 0 }; ms[n++] = (Micro){ M_BIN, b, 0 }; break;
+        case 75: if (sym_kind[a]) return -1;
+                 ms[n++] = (Micro){ M_GVL, a, 0 }; ms[n++] = (Micro){ M_BIN, b, 0 }; break;
+        case 76: ms[n++] = (Micro){ M_LDL, a, 0 }; ms[n++] = (Micro){ M_BIN, b, 0 }; break;
+        case 79: if (!tier_arith_ok(b) || !tier_arith_ok(co_op[ip + 1])) return -1;
+                 ms[n++] = (Micro){ M_BIN, b, 0 }; ms[n++] = (Micro){ M_BIN, co_op[ip + 1], 0 }; break;
+        case 80: if (!tier_arith_ok(b)) return -1;
+                 ms[n++] = (Micro){ M_BIN, b, 0 };
+                 ms[n++] = (Micro){ M_JCC, co_a[ip + 1], a }; break;
+        case 81: if (!tier_arith_ok(b) || sym_kind[co_a[ip + 1]]) return -1;
+                 ms[n++] = (Micro){ M_BIN, b, 0 }; ms[n++] = (Micro){ M_GVS, co_a[ip + 1], 0 }; break;
+        case 82: if (sym_kind[a]) return -1;
+                 ms[n++] = (Micro){ M_GVL, a, 0 };
+                 if (tier_ldmem(ip + 1, ms, &n) < 0) return -1; break;
+        case 83: { if (sym_kind[a]) return -1;
+                 ms[n++] = (Micro){ M_GVS, a, 0 };
+                 int m2 = co_op[ip + 1];
+                 if (m2 == 32) { ms[n++] = (Micro){ M_JMP, co_a[ip + 1], 0 }; break; }
+                 if (m2 == 37 || m2 == 54) return -1;
+                 if (tier_ldmem(ip + 1, ms, &n) < 0) return -1; break; }
+        case 84: case 85:
+                 ms[n++] = (Micro){ M_JCC, a, op == 84 ? 33 : 34 };
+                 if (tier_ldmem(ip + 1, ms, &n) < 0) return -1; break;
+        default: return -1;
+    }
+    return n;
+}
+
+/* walk the function as a depth-checked graph; fills lead[ip-cs] for
+   every reachable leader and the max operand-stack rise above entry. */
+static int tier_scan(int fid, uint8_t *lead, int *maxd_out) {
+    int cs = fn_cs[fid], end = fn_end[fid];
+    if (cs < 0 || end <= cs || end > ninstr || end - cs > 2048) return 0;
+    int n = end - cs;
+    int *depth = malloc((size_t)n * sizeof(int));
+    int *queue = malloc((size_t)n * sizeof(int));
+    for (int i = 0; i < n; i++) depth[i] = -1;
+    int qh = 0, qt = 0, maxd = 0, ok = 1;
+    depth[0] = 0; lead[0] = 1; queue[qt++] = cs;
+    while (qh < qt && ok) {
+        int ip = queue[qh++], d = depth[ip - cs];
+        Micro ms[2];
+        int cnt = tier_expand(ip, ms);
+        if (cnt < 0) { ok = 0; break; }
+        int nofall = 0;
+        for (int mi = 0; mi < cnt && ok; mi++) {
+            Micro m = ms[mi];
+            switch (m.kind) {
+                case M_IMM: case M_LDL: case M_GVL: case M_DUP: case M_OVER:
+                    d++; if (d > maxd) maxd = d; break;
+                case M_BIN: case M_STL: case M_DROP: case M_NIP:
+                    d--; break;
+                case M_JCC:
+                    d--;
+                    if (m.x < cs || m.x >= end) ok = 0;
+                    else if (depth[(int)m.x - cs] < 0) { depth[(int)m.x - cs] = d; lead[(int)m.x - cs] = 1; queue[qt++] = (int)m.x; }
+                    else if (depth[(int)m.x - cs] != d) ok = 0;
+                    break;
+                case M_JMP:
+                    if (m.x < cs || m.x >= end) ok = 0;
+                    else if (depth[(int)m.x - cs] < 0) { depth[(int)m.x - cs] = d; lead[(int)m.x - cs] = 1; queue[qt++] = (int)m.x; }
+                    else if (depth[(int)m.x - cs] != d) ok = 0;
+                    nofall = 1; break;
+                case M_RET: nofall = 1; break;
+                default: break;   /* M_UN, M_SWAP, M_ROT */
+            }
+            if (d < 0) ok = 0;
+        }
+        if (!nofall && ok) {
+            /* fused leaders (73..85) skip their member on every path;
+               NOTE: PUSHI (240) is >= 73 but is NOT a fused pair */
+            int fall = ip + (co_op[ip] >= 73 && co_op[ip] <= 85 ? 2 : 1);
+            if (fall >= end) { ok = 0; break; }   /* falls off the body: v1 rejects */
+            if (depth[fall - cs] < 0) { depth[fall - cs] = d; lead[fall - cs] = 1; queue[qt++] = fall; }
+            else if (depth[fall - cs] != d) ok = 0;
+        }
+    }
+    free(depth); free(queue);
+    if (!ok) { memset(lead, 0, (size_t)n); return 0; }
+    *maxd_out = maxd;
+    return 1;
+}
+
+/* ---- per-micro code emission -------------------------------------- */
+static void em_push_rax(CB *c) {   /* [r13].tag=0, [r13].i=rax, r13+=32 */
+    E(c, 0x49, 0x89, 0x45, 0x08);                 /* mov [r13+8], rax   */
+    E(c, 0x41, 0xC7, 0x45, 0x00, 0, 0, 0, 0);     /* mov dword [r13], 0 */
+    E(c, 0x49, 0x83, 0xC5, 0x20);                 /* add r13, 32        */
+}
+static void em_store_rax(CB *c) {  /* result of a binary op to the lhs cell */
+    E(c, 0x49, 0x89, 0x45, 0xC8);                 /* mov [r13-56], rax  */
+    E(c, 0x41, 0xC7, 0x45, 0xC0, 0, 0, 0, 0);     /* mov dword [r13-64],0 */
+    E(c, 0x49, 0x83, 0xED, 0x20);                 /* sub r13, 32        */
+}
+static void em_tag_top(CB *c) {    /* tag of the top cell := T_INT */
+    E(c, 0x41, 0xC7, 0x45, 0xE0, 0, 0, 0, 0);     /* mov dword [r13-32],0 */
+}
+
+static void em_micro(CB *c, Micro m, int cur_ip) {
+    switch (m.kind) {
+        case M_IMM:
+            E(c, 0x48, 0xB8); cb8(c, (uint64_t)m.x);   /* movabs rax, imm */
+            em_push_rax(c); break;
+        case M_LDL:
+            E(c, 0x48, 0x8B, 0x83); cb4(c, (uint32_t)(m.x * 32 + 8));  /* mov rax,[rbx+n*32+8] */
+            em_push_rax(c); break;
+        case M_STL:
+            E(c, 0x49, 0x8B, 0x45, 0xE8);              /* mov rax,[r13-24] */
+            E(c, 0x48, 0x89, 0x83); cb4(c, (uint32_t)(m.x * 32 + 8));  /* mov [rbx+n*32+8],rax */
+            E(c, 0xC7, 0x83); cb4(c, (uint32_t)(m.x * 32)); cb4(c, 0); /* mov dword [rbx+n*32],0 */
+            E(c, 0x49, 0x83, 0xED, 0x20);              /* sub r13,32 */
+            break;
+        case M_GVL: {
+            uint64_t addr = (uint64_t)(num_slot + m.x);
+            E(c, 0x49, 0xBA); cb8(c, addr);            /* movabs r10, &num_slot[x] */
+            E(c, 0x41, 0x83, 0x3A, 0x00);              /* cmp dword [r10], T_INT */
+            E(c, 0x0F, 0x85); cb4(c, 0);               /* jne deopt(cur_ip) */
+            cb_fx(c, 1, (uint32_t)cur_ip);
+            E(c, 0x49, 0x8B, 0x42, 0x08);              /* mov rax,[r10+8] */
+            em_push_rax(c); break; }
+        case M_GVS: {
+            uint64_t addr = (uint64_t)(num_slot + m.x);
+            E(c, 0x49, 0x8B, 0x45, 0xE8);              /* mov rax,[r13-24] */
+            E(c, 0x49, 0xBA); cb8(c, addr);
+            E(c, 0x49, 0x89, 0x42, 0x08);              /* mov [r10+8],rax */
+            E(c, 0x41, 0xC7, 0x02, 0, 0, 0, 0);        /* mov dword [r10],0 */
+            E(c, 0x49, 0x83, 0xED, 0x20); break; }     /* sub r13,32 */
+        case M_BIN:
+            switch (m.x) {
+                case 8:  E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x03, 0x45, 0xE8); break;
+                case 9:  E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x2B, 0x45, 0xE8); break;
+                case 10: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x0F, 0xAF, 0x45, 0xE8); break;
+                case 18: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x23, 0x45, 0xE8); break;
+                case 19: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x0B, 0x45, 0xE8); break;
+                case 20: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x33, 0x45, 0xE8); break;
+                case 22: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x8B, 0x4D, 0xE8); E(c, 0x48, 0xD3, 0xE0); break;
+                case 23: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x8B, 0x4D, 0xE8); E(c, 0x48, 0xD3, 0xE8); break;
+                case 24: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x8B, 0x4D, 0xE8); E(c, 0x48, 0xD3, 0xF8); break;
+                case 25: E(c, 0x49, 0x8B, 0x45, 0xC8); E(c, 0x49, 0x8B, 0x4D, 0xE8); E(c, 0x48, 0xD3, 0xC0); break;
+                case 12: case 56: {
+                    E(c, 0x49, 0x8B, 0x45, 0xC8);      /* mov rax,[r13-56] */
+                    E(c, 0x49, 0x8B, 0x4D, 0xE8);      /* mov rcx,[r13-24] */
+                    E(c, 0x48, 0x85, 0xC9);            /* test rcx,rcx     */
+                    E(c, 0x0F, 0x84); size_t jz = c->len; cb4(c, 0);
+                    E(c, 0x48, 0x99);                  /* cqo              */
+                    E(c, 0x48, 0xF7, 0xF9);            /* idiv rcx         */
+                    if (m.x == 12) E(c, 0x48, 0x89, 0xD0);   /* mov rax,rdx */
+                    E(c, 0xE9); size_t jm = c->len; cb4(c, 0);
+                    cb_patch(c, jz, c->len);
+                    E(c, 0x31, 0xC0);                  /* xor eax,eax      */
+                    cb_patch(c, jm, c->len);
+                    break; }
+                case 57: {
+                    E(c, 0x49, 0x8B, 0x45, 0xC8);      /* lhs */
+                    E(c, 0x31, 0xC9);                  /* xor ecx,ecx      */
+                    E(c, 0x48, 0x85, 0xC0);            /* test rax,rax     */
+                    E(c, 0x0F, 0x95, 0xC1);            /* setne cl         */
+                    E(c, 0x49, 0x8B, 0x45, 0xE8);      /* rhs */
+                    E(c, 0x31, 0xD2);                  /* xor edx,edx      */
+                    E(c, 0x48, 0x85, 0xC0);            /* test rax,rax     */
+                    E(c, 0x0F, 0x95, 0xC2);            /* setne dl         */
+                    E(c, 0x21, 0xD1);                  /* and ecx,edx      */
+                    E(c, 0x89, 0xC8);                  /* mov eax,ecx      */
+                    break; }
+                case 58: {
+                    E(c, 0x49, 0x8B, 0x45, 0xC8);
+                    E(c, 0x31, 0xC9);
+                    E(c, 0x48, 0x85, 0xC0);
+                    E(c, 0x0F, 0x95, 0xC1);
+                    E(c, 0x49, 0x8B, 0x45, 0xE8);
+                    E(c, 0x31, 0xD2);
+                    E(c, 0x48, 0x85, 0xC0);
+                    E(c, 0x0F, 0x95, 0xC2);
+                    E(c, 0x09, 0xD1);                  /* or ecx,edx       */
+                    E(c, 0x89, 0xC8);
+                    break; }
+                default: {  /* comparisons 26..31: lhs in rcx, zero rax BEFORE
+                               the cmp (xor clobbers flags, setcc reads them) */
+                    E(c, 0x49, 0x8B, 0x4D, 0xC8);      /* mov rcx,[r13-56] */
+                    E(c, 0x31, 0xC0);                  /* xor eax,eax      */
+                    E(c, 0x49, 0x3B, 0x4D, 0xE8);      /* cmp rcx,[r13-24] */
+                    uint8_t cc = 0x94;                 /* sete             */
+                    if (m.x == 27) cc = 0x95;          /* setne            */
+                    else if (m.x == 28) cc = 0x9C;     /* setl             */
+                    else if (m.x == 29) cc = 0x9F;     /* setg             */
+                    else if (m.x == 30) cc = 0x9E;     /* setle            */
+                    else if (m.x == 31) cc = 0x9D;     /* setge            */
+                    E(c, 0x0F, cc, 0xC0);
+                    break; }
+            }
+            em_store_rax(c); break;
+        case M_UN:
+            switch (m.x) {
+                case 15: E(c, 0x48, 0xF7, 0x5D, 0xE8); break;   /* neg [r13-24] */
+                case 16: E(c, 0x48, 0xFF, 0x45, 0xE8); break;   /* inc [r13-24] */
+                case 17: E(c, 0x48, 0xFF, 0x4D, 0xE8); break;   /* dec [r13-24] */
+                case 55: E(c, 0x48, 0xF7, 0x55, 0xE8); break;   /* not [r13-24] */
+                case 21: E(c, 0x31, 0xC0);                      /* xor eax,eax  */
+                         E(c, 0x48, 0x83, 0x7D, 0xE8, 0x00);    /* cmp [r13-24],0 */
+                         E(c, 0x0F, 0x94, 0xC0);                /* sete al      */
+                         E(c, 0x48, 0x89, 0x45, 0xE8); break;   /* mov [r13-24],rax */
+            }
+            em_tag_top(c); break;
+        case M_DUP:
+            for (int k = 0; k < 4; k++) {
+                E(c, 0x48, 0x8B, 0x45, (uint8_t)(0xE0 + 8 * k));
+                E(c, 0x48, 0x89, 0x45, (uint8_t)(0x00 + 8 * k));
+            }
+            E(c, 0x49, 0x83, 0xC5, 0x20); break;
+        case M_OVER:
+            for (int k = 0; k < 4; k++) {
+                E(c, 0x48, 0x8B, 0x45, (uint8_t)(0xC0 + 8 * k));
+                E(c, 0x48, 0x89, 0x45, (uint8_t)(0x00 + 8 * k));
+            }
+            E(c, 0x49, 0x83, 0xC5, 0x20); break;
+        case M_SWAP:
+            for (int k = 0; k < 4; k++) {
+                E(c, 0x48, 0x8B, 0x45, (uint8_t)(0xE0 + 8 * k));   /* a */
+                E(c, 0x48, 0x8B, 0x4D, (uint8_t)(0xC0 + 8 * k));   /* b */
+                E(c, 0x48, 0x89, 0x4D, (uint8_t)(0xE0 + 8 * k));
+                E(c, 0x48, 0x89, 0x45, (uint8_t)(0xC0 + 8 * k));
+            }
+            break;
+        case M_ROT:   /* [x y z] -> [y z x] */
+            for (int k = 0; k < 4; k++) {
+                uint8_t ox = (uint8_t)(0xA0 + 8 * k), oy = (uint8_t)(0xC0 + 8 * k), oz = (uint8_t)(0xE0 + 8 * k);
+                E(c, 0x48, 0x8B, 0x45, ox);      /* rax = x */
+                E(c, 0x48, 0x8B, 0x4D, oy);      /* rcx = y */
+                E(c, 0x48, 0x8B, 0x55, oz);      /* rdx = z */
+                E(c, 0x48, 0x89, 0x4D, ox);      /* x = y   */
+                E(c, 0x48, 0x89, 0x55, oy);      /* y = z   */
+                E(c, 0x48, 0x89, 0x45, oz);      /* z = x   */
+            }
+            break;
+        case M_NIP:
+            for (int k = 0; k < 4; k++) {
+                E(c, 0x48, 0x8B, 0x45, (uint8_t)(0xE0 + 8 * k));
+                E(c, 0x48, 0x89, 0x45, (uint8_t)(0xC0 + 8 * k));
+            }
+            E(c, 0x49, 0x83, 0xED, 0x20); break;
+        case M_DROP:
+            E(c, 0x49, 0x83, 0xED, 0x20); break;
+        case M_JMP:
+            E(c, 0xE9); cb4(c, 0); cb_fx(c, 0, (uint32_t)m.x); break;
+        case M_JCC:
+            E(c, 0x49, 0x83, 0xED, 0x20);            /* sub r13,32        */
+            E(c, 0x49, 0x8B, 0x45, 0x08);            /* mov rax,[r13+8]   */
+            E(c, 0x48, 0x85, 0xC0);                  /* test rax,rax      */
+            E(c, 0x0F, m.y == 33 ? 0x84 : 0x85); cb4(c, 0);
+            cb_fx(c, 0, (uint32_t)m.x); break;
+        case M_RET:
+            E(c, 0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF);   /* mov rax,-1 */
+            E(c, 0xE9); cb4(c, 0); cb_fx(c, 2, 0);            /* jmp tail   */
+            break;
+        default: c->oom = 1; break;
+    }
+}
+
+static void *tier_compile(int fid, int *maxd_out) {
+    int cs = fn_cs[fid], end = fn_end[fid];
+    int n = end - cs;
+    if (n <= 0 || n > 2048) return NULL;
+    uint8_t *lead = calloc((size_t)n, 1);
+    int32_t *mark = malloc((size_t)n * sizeof(int32_t));
+    if (!lead || !mark) { free(lead); free(mark); return NULL; }
+    int maxd = 0;
+    if (!tier_scan(fid, lead, &maxd)) { free(lead); free(mark); return NULL; }
+    static uint8_t scratch[65536];
+    CB c; memset(&c, 0, sizeof c);
+    c.buf = scratch; c.cap = sizeof scratch;
+    for (int i = 0; i < n; i++) mark[i] = -1;
+    /* prologue: rbp=S, rbx=fr, r13=&stk[sp] */
+    E(&c, 0x55);                     /* push rbp      */
+    E(&c, 0x53);                     /* push rbx      */
+    E(&c, 0x41, 0x55);               /* push r13      */
+    E(&c, 0x48, 0x89, 0xFD);         /* mov rbp, rdi  */
+    E(&c, 0x48, 0x89, 0xF3);         /* mov rbx, rsi  */
+    E(&c, 0x4C, 0x8B, 0x6D, 0x00);   /* mov r13,[rbp] */
+    E(&c, 0x48, 0x8B, 0x45, 0x08);   /* mov rax,[rbp+8] */
+    E(&c, 0x48, 0xC1, 0xE0, 0x05);   /* shl rax,5     */
+    E(&c, 0x49, 0x01, 0xC5);         /* add r13,rax   */
+    /* body */
+    for (int ip = cs; ip < end && !c.oom; ip++) {
+        if (!lead[ip - cs]) continue;
+        mark[ip - cs] = (int32_t)c.len;
+        Micro ms[2];
+        int cnt = tier_expand(ip, ms);
+        if (cnt < 0) { c.oom = 1; break; }
+        for (int mi = 0; mi < cnt; mi++) em_micro(&c, ms[mi], ip);
+    }
+    /* guard-deopt stubs */
+    int nstubs = 0;
+    for (int i = 0; i < c.nfx; i++) if (c.fxkind[i] == 1) nstubs++;
+    size_t *stuboff = malloc((size_t)(nstubs ? nstubs : 1) * sizeof(size_t));
+    int si = 0;
+    for (int i = 0; i < c.nfx && !c.oom; i++) {
+        if (c.fxkind[i] != 1) continue;
+        stuboff[si++] = c.len;
+        E(&c, 0xB8); cb4(&c, c.fxip[i]);            /* mov eax, deopt_ip */
+        E(&c, 0xE9); cb4(&c, 0); cb_fx(&c, 2, 0);   /* jmp tail          */
+    }
+    /* common tail: S->sp = (r13 - S->stk) / 32; restore; ret (rax set by caller) */
+    size_t tail = c.len;
+    E(&c, 0x4C, 0x89, 0xE9);         /* mov rcx, r13     */
+    E(&c, 0x48, 0x2B, 0x4D, 0x00);   /* sub rcx, [rbp]   */
+    E(&c, 0x48, 0xC1, 0xF9, 0x05);   /* sar rcx, 5       */
+    E(&c, 0x48, 0x89, 0x4D, 0x08);   /* mov [rbp+8], rcx */
+    E(&c, 0x41, 0x5D);               /* pop r13          */
+    E(&c, 0x5B);                     /* pop rbx          */
+    E(&c, 0x5D);                     /* pop rbp          */
+    E(&c, 0xC3);                     /* ret              */
+    /* resolve fixups */
+    si = 0;
+    for (int i = 0; i < c.nfx && !c.oom; i++) {
+        if (c.fxkind[i] == 0) {
+            int32_t mk = mark[c.fxip[i] - cs];
+            if (mk < 0) { c.oom = 1; break; }
+            cb_patch(&c, c.fxpos[i], (size_t)mk);
+        } else if (c.fxkind[i] == 1) cb_patch(&c, c.fxpos[i], stuboff[si++]);
+        else cb_patch(&c, c.fxpos[i], tail);
+    }
+    void *code = NULL;
+    if (!c.oom && c.len > 0) {
+        size_t pages = (c.len + 4095) & ~(size_t)4095;
+        code = mmap(NULL, pages, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (code != MAP_FAILED) {
+            memcpy(code, scratch, c.len);
+            if (mprotect(code, pages, PROT_READ | PROT_EXEC) != 0) { munmap(code, pages); code = NULL; }
+        } else code = NULL;
+        if (code) { tier_ncompile++; *maxd_out = maxd; }
+    }
+    free(lead); free(mark); free(stuboff);
+    free(c.fxip); free(c.fxpos); free(c.fxkind);
+    return code;
+}
+
+/* native call: 0 = not compiled/specialisation fails (enter interpreter
+   at fn_cs), 1 = executed natively (RET semantics applied), 2 = deopt
+   (S->ip already set to the resume point inside the callee). */
+static int tier_call(VMState *S, int fid, V *fr) {
+    TierEnt *t = &tier_tab[fid];
+    int st = __atomic_load_n(&t->st, __ATOMIC_ACQUIRE);
+    if (st == 0) {
+        if (++t->count < tier_thresh) return 0;
+        int maxd = 0;
+        void *code = tier_compile(fid, &maxd);
+        if (code) {
+            t->maxd = maxd;
+            __atomic_store_n(&t->code, code, __ATOMIC_RELEASE);
+            __atomic_store_n(&t->st, 1, __ATOMIC_RELEASE);
+            if (getenv("VMDBG")) fprintf(stderr, "tier: compiled fn %d (%s), %ld total\n",
+                                         fid, fn_names && fn_names[fid] ? fn_names[fid] : "?", tier_ncompile);
+            st = 1;
+        } else {
+            __atomic_store_n(&t->st, 2, __ATOMIC_RELEASE);
+            return 0;
+        }
+    }
+    if (st != 1 || !t->code) return 0;
+    int ac = fn_ac[fid]; if (ac > fn_nl[fid]) ac = fn_nl[fid];
+    for (int i = 0; i < ac; i++) if (fr[i].tag != T_INT) return 0;
+    if (S->sp + (size_t)t->maxd + 8 > S->scap) {
+        size_t nc = S->scap ? S->scap : 256;
+        while (S->sp + (size_t)t->maxd + 8 > nc) nc *= 2;
+        S->stk = realloc(S->stk, nc * sizeof(V));
+        S->scap = nc;
+    }
+    tier_nexec++;
+    int64_t rc = ((TierFn)t->code)(S, fr);
+    if (rc < 0) {
+        /* clean RET: mirror l_ret (pop return site, free callee frame)   */
+        if (S->ncr > 0) { S->ncr--; S->ip = S->cr_ip[S->ncr]; S->fp = S->cr_fp[S->ncr]; }
+        if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+        return 1;
+    }
+    /* deopt: the interpreter resumes at the guard with identical state    */
+    tier_ndeopt++;
+    S->ip = (int)rc;
+    return 2;
+}
+
+/* ---- SIMD matmul kernels (runtime-detected, scalar fallback outside) */
+__attribute__((target("avx512f,avx512dq")))
+static void mm_kernel_avx512(const int64_t *A, const int64_t *B, int64_t *C, int64_t N) {
+    for (int64_t i = 0; i < N; i++)
+        for (int64_t jb = 0; jb < N; jb += 8) {
+            int64_t rem = N - jb;
+            __mmask8 mk = rem >= 8 ? (__mmask8)0xFF : (__mmask8)((1u << rem) - 1u);
+            __m512i acc = _mm512_maskz_loadu_epi64(mk, (const void *)(C + i * N + jb));
+            for (int64_t k = 0; k < N; k++) {
+                __m512i av = _mm512_set1_epi64(A[i * N + k]);
+                __m512i bv = _mm512_maskz_loadu_epi64(mk, (const void *)(B + k * N + jb));
+                acc = _mm512_add_epi64(acc, _mm512_mullo_epi64(av, bv));
+            }
+            _mm512_mask_storeu_epi64((void *)(C + i * N + jb), mk, acc);
+        }
+}
+__attribute__((target("avx2"))) __attribute__((always_inline)) static inline __m256i mm_mul64_avx2(__m256i a, __m256i b) {
+    __m256i lo = _mm256_mul_epu32(a, b);                                   /* alo*blo */
+    __m256i c1 = _mm256_mul_epu32(a, _mm256_srli_epi64(b, 32));            /* alo*bhi */
+    __m256i c2 = _mm256_mul_epu32(_mm256_srli_epi64(a, 32), b);            /* ahi*blo */
+    return _mm256_add_epi64(lo, _mm256_slli_epi64(_mm256_add_epi64(c1, c2), 32));
+}
+__attribute__((target("avx2")))
+static void mm_kernel_avx2(const int64_t *A, const int64_t *B, int64_t *C, int64_t N) {
+    for (int64_t i = 0; i < N; i++) {
+        int64_t jb = 0;
+        for (; jb + 4 <= N; jb += 4) {
+            __m256i acc = _mm256_loadu_si256((const __m256i *)(C + i * N + jb));
+            for (int64_t k = 0; k < N; k++) {
+                __m256i av = _mm256_set1_epi64x(A[i * N + k]);
+                __m256i bv = _mm256_loadu_si256((const __m256i *)(B + k * N + jb));
+                acc = _mm256_add_epi64(acc, mm_mul64_avx2(av, bv));
+            }
+            _mm256_storeu_si256((__m256i *)(C + i * N + jb), acc);
+        }
+        for (; jb < N; jb++) {   /* scalar tail */
+            int64_t acc = 0;
+            for (int64_t k = 0; k < N; k++) acc += A[i * N + k] * B[k * N + jb];
+            C[i * N + jb] += acc;
+        }
+    }
+}
+/* fast-path guard for the matmul pattern; on success consumes the 4
+   operands exactly like the scalar branch and returns 1. */
+static int tier_simd_matmul(VMState *S) {
+    if (S->sp < 4 || (!have_avx2 && !have_avx512dq)) return 0;
+    V nv = S->stk[S->sp - 1], bv = S->stk[S->sp - 2], av = S->stk[S->sp - 3], cv = S->stk[S->sp - 4];
+    if (nv.tag != T_INT || bv.tag != T_OBJ || av.tag != T_OBJ || cv.tag != T_OBJ) return 0;
+    Obj *BB = bv.p, *AA = av.p, *CC = cv.p;
+    int64_t N = nv.i;
+    if (N <= 0 || N > 46340 || !AA || !BB || !CC) return 0;
+    if (AA->kind != K_BUF || BB->kind != K_BUF || CC->kind != K_BUF) return 0;
+    if ((int64_t)AA->len < N * N * 8 || (int64_t)BB->len < N * N * 8) return 0;
+    if (AA == CC || BB == CC) return 0;   /* in-place is order-dependent: scalar */
+    S->sp -= 4;
+    obj_set_bytes(CC, (size_t)(N * N * 8));
+    if (have_avx512dq)
+        mm_kernel_avx512((const int64_t *)AA->bytes, (const int64_t *)BB->bytes, (int64_t *)CC->bytes, N);
+    else
+        mm_kernel_avx2((const int64_t *)AA->bytes, (const int64_t *)BB->bytes, (int64_t *)CC->bytes, N);
+    return 1;
+}
+
+static void tier_init(void) {
+    if (getenv("TECH_NOTIER")) return;
+    if (offsetof(VMState, stk) != 0 || offsetof(VMState, sp) != 8 || sizeof(V) != 32) return;
+    tier_tab = calloc((size_t)(nfunc > 0 ? nfunc : 1), sizeof(TierEnt));
+    fn_end = malloc((size_t)(nfunc > 0 ? nfunc : 1) * sizeof(int));
+    for (int f = 0; f < nfunc; f++) {
+        int e = ninstr;
+        for (int g = 0; g < nfunc; g++) if (fn_cs[g] > fn_cs[f] && fn_cs[g] < e) e = fn_cs[g];
+        fn_end[f] = e;
+    }
+    ic52 = calloc((size_t)(ninstr > 0 ? ninstr : 1), sizeof(ICE));
+    ic52n = ninstr;
+    const char *th = getenv("TECH_TIER_THRESHOLD");
+    if (th && atoi(th) >= 1) tier_thresh = atoi(th);
+    tier_noic = getenv("TECH_NOIC") != NULL;
+    __builtin_cpu_init();
+    have_avx2 = __builtin_cpu_supports("avx2");
+    have_avx512dq = __builtin_cpu_supports("avx512dq");
+    if (getenv("TECH_NOSIMD")) { have_avx2 = 0; have_avx512dq = 0; }
+    tier_ready = 1;
+    if (getenv("VMDBG")) fprintf(stderr, "tier: ready avx2=%d avx512dq=%d thresh=%d nfunc=%d\n",
+                                 have_avx2, have_avx512dq, tier_thresh, nfunc);
+}
+static void tier_stats(void) {
+    if (getenv("TECH_TIER_STATS"))
+        fprintf(stderr, "tier: compiled=%ld exec=%ld deopt=%ld  ic: hits=%ld miss=%ld\n",
+                tier_ncompile, tier_nexec, tier_ndeopt, ic_hits, ic_miss);
+}
+#else
+static void tier_init(void) {}
+static void tier_stats(void) {}
+#endif  /* TECH_TIER1 */
 
 static void builtin(int bid, VMState *S) {
     if (getenv("VMDBG")) fprintf(stderr, "builtin(%d)\n", bid);
@@ -1301,11 +1959,34 @@ static void builtin(int bid, VMState *S) {
         V p = pop(S);
         if (p.tag != T_OBJ || !p.p) { push(S, v_int(-1)); return; }
         Obj *po = p.p;
+#if TECH_TIER1
+        /* L3 inline cache: per-site memo of (obj,len,bytes)->fid.  The
+           memo verifies bytes on every hit (memcmp), so it stays exact
+           even when the same buffer object is mutated between calls. */
+        int site = S->ip - 1;
+        if (tier_ready && !tier_noic && ic52 && site >= 0 && site < ic52n && (int64_t)po->len <= 64) {
+            ICE *e = &ic52[site];
+            if (e->obj == po && e->len == (int64_t)po->len &&
+                memcmp(e->bytes, po->bytes, (size_t)po->len) == 0) {
+                ic_hits++;
+                push(S, v_int(e->fid));
+                return;
+            }
+            ic_miss++;
+        }
+#endif
         char *nm = malloc(po->len + 1);
         memcpy(nm, po->bytes, po->len); nm[po->len] = 0;
         int fid = -1;
         for (int i = 0; i < nfunc; i++) if (fn_names[i] && !strcmp(fn_names[i], nm)) { fid = i; break; }
         free(nm);
+#if TECH_TIER1
+        if (tier_ready && !tier_noic && ic52 && site >= 0 && site < ic52n && (int64_t)po->len <= 64) {
+            ICE *e = &ic52[site];
+            e->obj = po; e->len = (int64_t)po->len; e->fid = fid;
+            memcpy(e->bytes, po->bytes, (size_t)po->len);
+        }
+#endif
         push(S, v_int(fid));
         return;
     }
@@ -1375,13 +2056,17 @@ static void builtin(int bid, VMState *S) {
             memset(S->frames + S->fcap, 0, (nf - S->fcap) * sizeof(V *));
             S->fcap = nf;
         }
-        V *fr = malloc((size_t)(nloc ? nloc : 1) * sizeof(V));
+        V *fr = frame_alloc(nloc);
         for (int i = 0; i < nloc; i++) fr[i] = v_int(0);
         fr[0] = a1;
         cr_push(S, S->ip, S->fp);
-        if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+        if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
         S->frames[S->fp + 1] = fr;
         S->fp++;
+#if TECH_TIER1
+        /* L3: the dynamic target may itself be tier-1 code */
+        if (tier_ready && tier_call(S, (int)fid, fr)) return;
+#endif
         S->ip = fn_cs[(int)fid];
         return;
     }
@@ -1551,14 +2236,20 @@ l_call:
             memset(S->frames + S->fcap, 0, (size_t)(nf - S->fcap) * sizeof(V *));
             S->fcap = nf;
         }
-        V *fr = malloc((size_t)(nloc ? nloc : 1) * sizeof(V));
+        V *fr = frame_alloc(nloc);
         for (int i = 0; i < nloc; i++) fr[i] = v_int(0);
         for (int i = 0; i < argc; i++) fr[i] = S->stk[t0 + i];
         S->sp = (size_t)t0;
         cr_push(S, S->ip, S->fp);
-        if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+        if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
         S->frames[S->fp + 1] = fr;
         S->fp++;
+#if TECH_TIER1
+        /* L3: run tier-1 native code when the target is promoted.
+           rc=1: executed (RET applied); rc=2: deopt, S->ip at resume;
+           rc=0: enter the interpreter at fn_cs as usual. */
+        if (tier_ready && tier_call(S, fid, fr)) { LOAD_SP(); NEXT(); }
+#endif
         S->ip = fn_cs[fid];
     }
     LOAD_SP();
@@ -1570,7 +2261,7 @@ l_ret:
         S->fp = S->cr_fp[S->ncr];
         /* free the frame of the function we just returned from
            (its frame lives at caller_fp + 1) */
-        if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+        if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
     }
     NEXT();
 l_loop:
@@ -1588,6 +2279,13 @@ l_44:  FPUSH(v_int(0)); NEXT();
 l_nop: NEXT();
 l_pattern:
     SYNC_SP();
+#if TECH_TIER1
+    /* L3 SIMD: runtime-detected AVX-512DQ/AVX2 int64 matmul kernel.
+       tier_simd_matmul consumes the 4 operands only when it takes the
+       fast path (full bounds, no aliasing); otherwise this falls through
+       to the scalar kernel byte-for-byte. */
+    if (a == 0 && b == 4 && tier_ready && tier_simd_matmul(S)) { LOAD_SP(); NEXT(); }
+#endif
     if (a == 0 && b == 4) {  /* matmul: C += A*B, all N x N int64 */
         int64_t N = pop(S).i;
         Obj *BB = S->stk[S->sp - 1].p; S->sp--;
@@ -1814,12 +2512,12 @@ static void run(VMState *S) {
                         memset(S->frames + S->fcap, 0, (nf - S->fcap) * sizeof(V *));
                         S->fcap = nf;
                     }
-                    V *fr = malloc((size_t)(nloc ? nloc : 1) * sizeof(V));
+                    V *fr = frame_alloc(nloc);
                     for (int i = 0; i < nloc; i++) fr[i] = v_int(0);
                     for (int i = 0; i < argc; i++) fr[i] = S->stk[t0 + i];
                     S->sp = t0;
                     cr_push(S, S->ip, S->fp);
-                    if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+                    if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
                     S->frames[S->fp + 1] = fr;
                     S->fp++;
                     S->ip = fn_cs[fid];
@@ -1832,7 +2530,7 @@ static void run(VMState *S) {
                     S->fp = S->cr_fp[S->ncr];
                     /* free the frame of the function we just returned from
                        (its frame lives at caller_fp + 1) */
-                    if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+                    if (S->frames[S->fp + 1]) { frame_free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
                 }
                 break;
             case 37:
@@ -2019,6 +2717,7 @@ int main(int argc, char **argv) {
     }
     (void)selfpkg;
     for (int k = 0; k < 256; k++) intr_handlers[k] = -1;   /* S2 init */
+    tier_init();   /* L3: tier/IC tables + SIMD detection (invisible when TECH_NOTIER) */
     /* top-level frame: compound-assignment temps (STL/LDL) are allocated
        as locals even at top level, so frame 0 must exist (512 slots, the
        same per-frame size vm.tech uses) */
@@ -2042,6 +2741,7 @@ int main(int argc, char **argv) {
             if (prof_pair[i]) fprintf(stderr, "PAIR %d %d %llu\n", i >> 8, i & 255, (unsigned long long)prof_pair[i]);
     }
 #endif
+    tier_stats();   /* L3: TECH_TIER_STATS=1 diagnostics to stderr */
     for (int i = 0; i < S.nout; i++) printf("%s\n", S.output[i]);
     return 0;
 }

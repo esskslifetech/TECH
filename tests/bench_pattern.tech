@@ -1,0 +1,32 @@
+# bench_pattern.tech — L3 benchmark: 128x128 int64 pattern matmul,
+# executed once per iteration through CALL_PATTERN.  The SIMD kernel
+# (runtime-detected) vs scalar C kernel delta is reported by
+# make bench-tiered via TECH_NOSIMD A/B.
+
+META @optimize(pattern:matmul)
+
+DECL N : int<64> = 128
+DECL A : buf<131072, int<64>> = null
+DECL B : buf<131072, int<64>> = null
+DECL C : buf<131072, int<64>> = null
+
+FLOW fillA ...[0..N, 0..N] {
+    A[$i * N + $j] = (($i * N + $j) % 251) + 1
+}
+FLOW fillB ...[0..N, 0..N] {
+    B[$i * N + $j] = (($i * 7 + $j * 11) % 173) + 1
+}
+
+DECL rep : int<64> = 0
+WHILE rep < 30 {
+    FLOW mm ...[0..N, 0..N, 0..N] {
+        C[$i * N + $j] += A[$i * N + $k] * B[$k * N + $j]
+    }
+    rep = rep + 1
+}
+
+DECL s : int<64> = 0
+FLOW sumC ...[0..N, 0..N] {
+    s = s + C[$i * N + $j]
+}
+YIELD s

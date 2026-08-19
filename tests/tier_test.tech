@@ -1,0 +1,92 @@
+# tier_test.tech — L3 certificate: tiered JIT hot-function execution.
+#
+# Exercises every tier-1 code path and runs the SAME program under the
+# interpreter (make target uses TECH_NOTIER=1): OUT streams must match
+# byte for byte, and every printed value is locked with expect.py.
+#
+#   isum/mix  : eligible bodies (locals, WHILE branches, MOD/IDIV/XOR/AND/SHR)
+#   sq        : run through call_fn(fn_id(...))  (dynamic dispatch path)
+#   rd        : reads a numeric global (GVLOAD guard, guard-hit fast path)
+#   usesgf    : reads a FLOAT global -> the tier guard fails on every call
+#               (deopt into the interpreter, result must stay exact)
+#   string arg: call_fn with a non-int arg -> pre-call guard -> interpreter
+
+DECL g  : int<64> = 5
+DECL gf : float<64> = 2.5
+
+FUNC isum(n : int<64>) : int<64> {
+    DECL s : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < n {
+        s = s + i
+        i = i + 1
+    }
+    RETURN s
+}
+
+FUNC sq(x : int<64>) : int<64> {
+    RETURN x * x + x - 3
+}
+
+FUNC mix(x : int<64>) : int<64> {
+    DECL a : int<64> = x % 97
+    DECL b : int<64> = a * a
+    b = (b ^ (b >>> 3)) + (x & 255)
+    IF b % 2 == 0 {
+        b = b //// 2
+    }
+    RETURN b
+}
+
+FUNC rd(x : int<64>) : int<64> {
+    RETURN x + g * 2
+}
+
+FUNC usesgf(x : int<64>) : float<64> {
+    RETURN x + gf * 2
+}
+
+DECL r : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < 400 {
+    r = r + isum(37)
+    i = i + 1
+}
+YIELD r
+
+DECL q : int<64> = 0
+DECL j : int<64> = 0
+WHILE j < 12 {
+    q = q + call_fn(fn_id("sq"), j)
+    j = j + 1
+}
+YIELD q
+
+DECL z : int<64> = 0
+DECL k : int<64> = 0
+WHILE k < 200 {
+    z = z + mix(k)
+    k = k + 1
+}
+YIELD z
+
+DECL w : int<64> = 0
+DECL t : int<64> = 0
+WHILE t < 150 {
+    w = w + rd(t)
+    t = t + 1
+}
+YIELD w
+
+g = 7
+YIELD rd(0)
+
+DECL acc : float<64> = 0
+DECL m : int<64> = 0
+WHILE m < 150 {
+    acc = acc + usesgf(m)
+    m = m + 1
+}
+YIELD acc
+
+YIELD call_fn(fn_id("sq"), "xx")

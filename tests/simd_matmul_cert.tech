@@ -1,0 +1,64 @@
+# simd_matmul_cert.tech — L3 certificate: SIMD matmul == scalar.
+#
+# The 3-dim FLOW below is recognized as the matmul pattern and executes
+# through vm.c's l_pattern.  With SIMD enabled (default) it runs the
+# runtime-detected AVX-512DQ/AVX2 int64 kernel; make also runs the same
+# program with TECH_NOSIMD=1 (scalar C kernel).  Both must agree with an
+# INDEPENDENT in-language WHILE-loop reference on every element:
+# OUT line 1 = mismatch count (must be 0), line 2 = checksum of C.
+
+META @optimize(pattern:matmul)
+
+DECL N : int<64> = 64
+DECL A : buf<32768, int<64>> = null
+DECL B : buf<32768, int<64>> = null
+DECL C : buf<32768, int<64>> = null
+DECL R : buf<32768, int<64>> = null
+
+FLOW fillA ...[0..N, 0..N] {
+    A[$i * N + $j] = (($i * N + $j) % 13) + 1
+}
+FLOW fillB ...[0..N, 0..N] {
+    B[$i * N + $j] = (($i * 3 + $j * 5) % 7) + 1
+}
+
+# recognized as the matmul pattern -> CALL_PATTERN (SIMD/scalar kernel)
+FLOW mm ...[0..N, 0..N, 0..N] {
+    C[$i * N + $j] += A[$i * N + $k] * B[$k * N + $j]
+}
+
+# independent scalar reference: plain nested WHILEs (never patternized)
+DECL i : int<64> = 0
+DECL j : int<64> = 0
+DECL k : int<64> = 0
+DECL acc : int<64> = 0
+WHILE i < N {
+    j = 0
+    WHILE j < N {
+        acc = 0
+        k = 0
+        WHILE k < N {
+            acc = acc + A[i * N + k] * B[k * N + j]
+            k = k + 1
+        }
+        R[i * N + j] = R[i * N + j] + acc
+        j = j + 1
+    }
+    i = i + 1
+}
+
+DECL bad : int<64> = 0
+DECL p : int<64> = 0
+WHILE p < N * N {
+    IF C[p] != R[p] {
+        bad = bad + 1
+    }
+    p = p + 1
+}
+YIELD bad
+
+DECL s : int<64> = 0
+FLOW sumC ...[0..N, 0..N] {
+    s = s + C[$i * N + $j]
+}
+YIELD s

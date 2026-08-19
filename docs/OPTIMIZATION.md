@@ -240,5 +240,72 @@ hand-assembled `.tbc`.  A64/RV64 `techbin-reg` writers are future work
 (x86-64 only, the `.tec` homes table is arch-tagged so other backends
 reject cleanly by table mismatch).
 
-## L3 — tiered JIT + inline caching + SIMD — pending
+## L3 — tiered JIT + inline caching + SIMD — WORKING
+
+Four cooperating mechanisms, all in `bootstrap/stage0/vm.c`, all additive
+and call-boundary / load-time only.  Runtime escapes: `TECH_NOTIER=1`
+(no tiering), `TECH_NOIC=1` (no fn_id cache), `TECH_NOSIMD=1` (no vector
+kernel); build escape `-DTECH_NOTIER`.
+
+**Frame pool** (always on, incl. interpreter paths): per-call local frames
+go through a per-thread free list (65 size classes × 128 entries) instead
+of malloc/free.  Every frame is still fully re-initialised by the caller,
+so contents are bit-identical.
+
+**fn_id inline cache** (bid 52): one memo per CALL site keyed by
+(obj ptr, len, 64-byte copy).  Hits are memcmp-verified, so mutating and
+restoring the same buffer object between calls behaves exactly like the
+strcmp scan (certified by `tests/ic_test.tech`).
+
+**Tier-1 JIT** (x86-64, `mmap` W^X): a per-function counter promotes a
+body at 100 calls (`TECH_TIER_THRESHOLD` override).  Eligibility is a
+whitelist scan over the *fused* code (L0 superinstructions are expanded
+back to primitives): int CONST/PUSHI, all int arith/bitops/comparisons
+incl. IDIV/MOD zero-guards and ROTL64, DUP..NIP stack ops, JMP/JZ/JNZ,
+LDL/STL, GVLOAD/GVSTORE to numeric slots, RET — no CALL/loops/float-only/
+OUT/pattern/thread ops.  Soundness: a depth-checked worklist proves
+operand-stack heights agree at every join (rejects incoherent code), and
+the operand stack stays in real V cells in memory.  Guards: entry arg-tag
+check (falls back to the interpreter pre-call) and a `T_INT` tag guard on
+every GVLOAD.  A failed guard returns the resume ip — the interpreter
+continues mid-function with identical state (deopt = resume, never
+re-execution; GVSTORE of the same value twice is idempotent).
+Certificates: `tests/tier_test.tech` run tiered vs `TECH_NOTIER=1` is
+byte-identical, incl. a float-global fn that deopts on every call and a
+string-arg call that falls back pre-call.  selfcheck (byte-identical
+self-compilation s1==s2==s3) passes with tiering active.
+
+**SIMD matmul** (PATTERN 0/4): runtime-detected
+(`__builtin_cpu_supports`) AVX-512DQ `vpmullq` kernel (8×i64), else AVX2
+3×`vpmuludq` decomposition (4×i64), else scalar.  Fast path requires all
+reads in-bounds, N≤46340, C aliasing neither A nor B — anything else runs
+the original scalar loop bit-for-bit.  Certified by
+`tests/simd_matmul_cert.tech` (SIMD vs NOSIMD byte-equal vs an
+independent in-language triple loop: 0 mismatches) and by
+`examples/matmul.tech` (0 mismatches, sum 2093264 both ways).
+
+### Measured (same machine)
+
+| benchmark | interpreter | L3 | speedup |
+|---|---|---|---|
+| `bench_call` 1M × `call_fn(fn_id("f"),$i)` | 0.162 s | **0.085 s** | **1.9×** |
+| `bench_pattern` 30× 128² matmul  | 0.075 s | **0.023 s** | **3.3×** |
+
+`bench_call`: 11.8M dynamic calls/s tiered (frame pool + IC + native body;
+IC hit rate 999,999/1,000,000, one native body compiled at call 100).
+`bench_pattern`: ≈4.1G int64 mul-add/s in the AVX-512 kernel vs ≈0.9G
+scalar (fill loops excluded from the gain estimate).
+
+### Honest edges
+
+Call-boundary tiering only (no mid-loop OSR): a fn containing FLOW loops
+or inner CALLs stays interpreted — the counter/compile cost is a one-time
+scan, and the whitelist covers straight-line/WHILE-style fn bodies.
+Recursion (fib-style) is *not* tier-compiled in v1 since CALL is not in
+the whitelist.  Deopt resumes in the interpreter rather than re-JITting;
+hot float globals keep a compiled-but-always-deopted fn (observed cost:
+one guard + one call per invocation).  INT64_MIN %%/-1 division traps in
+both engines identically (pre-existing idiv semantics).  SIMD covers the
+(0,4) matmul pattern only; the conv pattern stays scalar.
+
 ## L4 — super-computation offload — pending

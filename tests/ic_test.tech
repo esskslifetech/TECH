@@ -1,0 +1,25 @@
+# ic_test.tech — L3 certificate: fn_id inline cache byte-exactness.
+#
+# The per-site memo is verified with a full byte compare on every hit,
+# so mutating and restoring the SAME buffer object between calls must
+# invalidate/reload exactly like the uncached strcmp scan.
+
+FUNC alpha(x : int<64>) : int<64> {
+    RETURN x + 1
+}
+
+FUNC beta(x : int<64>) : int<64> {
+    RETURN x + 2
+}
+
+DECL b : buf<> = strbuf("alpha")
+YIELD fn_id(b)
+b[0] = 98
+YIELD fn_id(b)
+DECL c : buf<> = strbuf("beta")
+YIELD fn_id(c)
+YIELD call_fn(fn_id(b), 5)
+YIELD call_fn(fn_id(c), 5)
+b[0] = 97
+YIELD fn_id(b)
+YIELD call_fn(fn_id(b), 5)
