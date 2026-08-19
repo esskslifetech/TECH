@@ -29,7 +29,7 @@ VM = bootstrap/stage0/vm
         test-certificates test-interval test-neuro test-edge \
         test-frontier test-dist3 test-unvm \
         test-fuse test-hoist test-vqe test-bv test-qaoa-ring \
-        op-profile bench-interp bench-native bench-tiered bench-all \
+        op-profile bench-interp bench-native bench-tiered bench-all bench-reg \
         test-jit-builtin test-regalloc
 
 all: build
@@ -112,6 +112,62 @@ bench-native: build
 	@echo "== native wall-clock (.techbin x86-64, L1 builtin runtime) =="
 	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.techbin' 2>&1 | sed 's/^/bench_int:  /'
 	@bash -c 'time bootstrap/stage0/techbin techbin-run build/fbench.techbin' 2>&1 | sed 's/^/fbench:    /'
+
+# L2 gate: mcp/regalloc.tech register-IR pass (plan 2.1-2.4).
+# Certificates (source .tech + one hand-assembled .tbc) must run through
+# .tbc -> .tec -> sim AND through .tec -> techbin-reg native with byte-equal
+# OUT vs the vm.  The dynamic record count (sim) is compared against the
+# FUSION-OFF vm profiler's dynamic .tbc count for the 2.3 elimination stat.
+test-regalloc: build
+	./techc compile mcp/regalloc.tech -o build/regalloc.tbc
+	./techc compile tests/regalloc_sim.tech -o build/regalloc_sim.tbc
+	./techc compile tests/mk_shuffle_tbc.tech -o build/mk_shuffle_tbc.tbc
+	$(VM) build/mk_shuffle_tbc.tbc build/shuffle_prog.tbc > /dev/null
+	@for t in tests/regalloc_sum tests/regalloc_loops tests/regalloc_stack; do \
+	  ./techc compile $$t.tech -o build/$$(basename $$t).tbc >/dev/null || exit 1; \
+	done
+	@ok=1; for t in regalloc_sum regalloc_loops regalloc_stack shuffle_prog; do \
+	  $(VM) build/$$t.tbc > build/$${t}_vm.out; \
+	  $(VM) build/regalloc.tbc build/$$t.tbc build/$$t.tec | grep -q '"wrote"' || { echo "test-regalloc: $$t ineligible?!"; ok=0; }; \
+	  $(VM) build/regalloc_sim.tbc build/$$t.tec build/$$t.cnt > build/$${t}_sim.out; \
+	  cmp build/$${t}_sim.out build/$${t}_vm.out || { echo "test-regalloc: sim mismatch $$t"; ok=0; }; \
+	  bootstrap/stage0/techbin techbin-reg build/$$t.tec build/$$t.regs.bin 2>/dev/null; \
+	  bootstrap/stage0/techbin techbin-run build/$$t.regs.bin > build/$${t}_reg.out || ok=0; \
+	  cmp build/$${t}_reg.out build/$${t}_vm.out || { echo "test-regalloc: native mismatch $$t"; ok=0; }; \
+	done; \
+	[ $$ok = 1 ] && echo "test-regalloc: sim+native parity OK (4 certificates)"
+	@python3 tests/expect.py build/regalloc_sum_vm.out 499500 248000
+	@python3 tests/expect.py build/regalloc_loops_vm.out 1633 1127 256 2047
+	@python3 tests/expect.py build/regalloc_stack_vm.out \
+	  16 76 -3 -1 14 15 1 28 -7 9223372036854775801 -7 8 8 1 0 1 1 42 0
+	@python3 tests/expect.py build/shuffle_prog_vm.out \
+	  11 4 4 10 3 5 -8 1 -3 -1 10 9223372036854775807 -1 0 1 1 1 1 0 1 -1 1 3 5 6 7 1 63
+	@# ineligibility is reported, never guessed away
+	@./techc compile examples/fbench.tech -o build/fbench.tbc >/dev/null
+	@$(VM) build/regalloc.tbc build/fbench.tbc build/fbench.tec | tail -2 | grep -q '"ineligible"' && echo "test-regalloc: fbench correctly ineligible (float-op)"
+	@./techc compile tests/jit_builtins_test.tech -o build/jbt.tbc >/dev/null
+	@$(VM) build/regalloc.tbc build/jbt.tbc build/jbt.tec | tail -2 | grep -q '"ineligible"' && echo "test-regalloc: jit_builtins correctly ineligible (has-call)"
+	@# bench_int through the full L2 path + the 2.3 elimination measurement
+	@./techc compile examples/bench_int.tech -o build/bench_int.tbc >/dev/null
+	@$(VM) build/regalloc.tbc build/bench_int.tbc build/bench_int.tec | grep -q '"wrote"'
+	@$(VM) build/bench_int.tbc > build/bench_int_vm.out
+	@$(VM) build/regalloc_sim.tbc build/bench_int.tec build/bench_int.cnt > build/bench_int_sim.out
+	@cmp build/bench_int_sim.out build/bench_int_vm.out
+	@bootstrap/stage0/techbin techbin-reg build/bench_int.tec build/bench_int.regs.bin 2>/dev/null
+	@bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin > build/bench_int_reg.out
+	@cmp build/bench_int_reg.out build/bench_int_vm.out && echo "test-regalloc: bench_int native == vm"
+	@$(CC) -O2 -DTECH_PROFILE -DTECH_NOFUSE -pthread -o build/vm_prof_nf bootstrap/stage0/vm.c -lm
+	@./build/vm_prof_nf build/bench_int.tbc > /dev/null 2> build/prof_bi_nf.txt
+	@python3 -c "import sys; s=sum(int(l.split()[2]) for l in open('build/prof_bi_nf.txt') if l.startswith('OP')); r=int(open('build/bench_int.cnt').read()); red=(1-r/s)*100; print(f'test-regalloc: 2.3 dynamic elimination {s} -> {r} = {red:.1f}%'); assert 30.0 <= red <= 50.0, 'elimination out of plan band'; print('test-regalloc: 2.3 target 30-50% HIT')"
+
+bench-reg: build
+	@./techc compile examples/bench_int.tech -o build/bench_int.tbc >/dev/null
+	@$(VM) build/regalloc.tbc build/bench_int.tbc build/bench_int.tec 2>/dev/null | grep -q '"wrote"' || { ./techc compile mcp/regalloc.tech -o build/regalloc.tbc >/dev/null; $(VM) build/regalloc.tbc build/bench_int.tbc build/bench_int.tec >/dev/null; }
+	@bootstrap/stage0/techbin techbin-reg build/bench_int.tec build/bench_int.regs.bin 2>/dev/null
+	@echo "== L2 register-IR native wall-clock (bench_int) =="
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin' 2>&1 | sed 's/^/bench_int-reg:  /'
+	@bash -c 'time bootstrap/stage0/techbin techbin-run build/bench_int.regs.bin' 2>&1 | sed 's/^/bench_int-reg:  /'
+	@bash -c 'time bootstrap/stage0/vm build/bench_int.tbc' 2>&1 | sed 's/^/bench_int-vm:   /'
 
 # ---------------- evolution-plan verification battery ----------------
 # Each target compiles with the self-hosted compiler and checks the

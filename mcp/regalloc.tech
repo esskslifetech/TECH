@@ -1,0 +1,1439 @@
+# mcp/regalloc.tech — MCP Pass 4: register allocation on .tbc (L2, plan 2.1/2.2/2.3).
+#
+# Usage: regalloc <in.tbc> <out.tec>
+#
+# Reads a .tbc (same byte format the C vm decodes), rewrites the stack code
+# of ELIGIBLE programs into a 3-address register IR (16B records
+# {op,d,a,b,aux,imm} — "R1 = R2 + R3"), runs liveness + classic linear-scan
+# (plan 2.2) over 7 allocatable x86-64 GPR homes (rbx, r10..r15; rax/rcx/rdx
+# are constraint-reserved: div/shift/glob-ptr/OUT scratch; r9 = loop-cell
+# stack; rsp/rbp/rsi/rdi/r8 = ABI frame — the honest 14-GPR SysV envelope,
+# 3..4+ reserved as the plan asks), and emits a binary .tec consumed by
+# jit.c `techbin-reg`.  Stack-traffic ops (PUSH/POP class + DUP/SWAP/ROT/
+# OVER/DROP/NIP and GV round-trips) become register naming — zero records
+# (plan 2.3).
+#
+# Eligibility (v1, honest): int-scalar call-free top-level code — no CALL,
+# no builtins, no functions, no locals, no float consts/ops/globals, no
+# object globals, jumps in range, final instruction HALT.  Ineligible: no
+# .tec written; the reason is printed (vm / jit.c L1 native stays the
+# fallback path).
+#
+# Statically-proved safety invariants (asserted during conversion; the
+# program is rejected if any fails — this is what makes linear-order
+# liveness SOUND here):
+#   * the virtual stack is empty at every label and after every control op;
+#   * register promotion (pinning) of a global inside a region happens only
+#     when the region is non-overlapping, has no outside jumps into it, and
+#     every exit target is reachable exclusively from inside the region;
+#   * loop-invariant LI hoisting into a preheader is always safe (LI has no
+#     inputs and no side effects).
+#
+# Deterministic report (parsed by the test gate):
+#   Y1 "regalloc" Y2 instr Y3 nvr Y4 nspill Y5 nr Y6 hoisted Y7 movnop
+#   Y8 incdec Y9 nrec Y10 modeled-tbc Y11 modeled-tec Y12 trip0 Y13 tbc0
+#   Y14 tec0 Y15 "wrote"|"ineligible" Y16 reason-str|0
+#
+# Piece 2.4 is reported PARTIAL: +1/-1 -> INC/DEC folding is implemented
+# (counted in incdec); trip-count unrolling is intentionally NOT transformed
+# in v1 (residual-trip handling rewrites record streams; future work, see
+# docs/OPTIMIZATION.md).
+
+# ------------------------------------------------------------------- data
+DECL tbc : buf<> = load(arg(0))
+DECL rp : int<64> = 0
+DECL so1 : int<64> = 0
+DECL so2 : int<64> = 0
+DECL so3 : int<64> = 0
+DECL so5 : int<64> = 0
+
+DECL ncp : int<64> = 0
+DECL cp_t : set<int<64>> = null
+DECL cp_i : set<int<64>> = null
+DECL nsym : int<64> = 0
+DECL sy_ad : set<int<64>> = null
+DECL sy_kind : set<int<64>> = null          # 0 int, 1 float, 2 buf, 3 str, 4 set/data
+DECL nfunc : int<64> = 0
+DECL ninstr : int<64> = 0
+DECL co_op : set<int<64>> = null
+DECL co_a : set<int<64>> = null
+
+DECL elig : int<64> = 1
+DECL reas : buf<> = strbuf("")
+DECL okf : int<64> = 0
+
+# regions (backward edges), max 256
+DECL nr : int<64> = 0
+DECL rg_lo : set<int<64>> = null
+DECL rg_hi : set<int<64>> = null
+DECL rg_ph : set<int<64>> = null   # 1 = pin eligible
+DECL rg_isloop : set<int<64>> = null
+DECL pr_cnt : set<int<64>> = null  # jump-edge pred count per target pc
+DECL pc_lab : set<int<64>> = null  # pc -> label id + 1 (0 = none), per-store
+DECL nlab : int<64> = 0
+DECL lab_pc : set<int<64>> = null  # label id -> pc
+
+# pins: slot = region*5 + k
+DECL pin_r : set<int<64>> = null   # slot -> region + 1 (0 = empty)
+DECL pin_ad : set<int<64>> = null  # slot -> global addr
+DECL pin_sx : set<int<64>> = null  # slot -> sym index
+DECL pin_vr : set<int<64>> = null  # slot -> pinned VR
+DECL ad_pin : set<int<64>> = null  # addr -> slot + 1 (0 = none)
+
+# li hoist: pc -> 1; li_r: pc -> region; li_vr: pc -> VR
+DECL lih : set<int<64>> = null
+DECL li_r : set<int<64>> = null
+DECL li_vr : set<int<64>> = null
+
+# exit write-back anchors: pc -> region + 1
+DECL wb_pre : set<int<64>> = null  # BEFORE label(pc): fallthrough exits
+DECL wb_post : set<int<64>> = null # AFTER label(pc): jz/jnz/jmp exits
+
+# IR record list
+DECL ir_op : set<int<64>> = null
+DECL ir_d : set<int<64>> = null
+DECL ir_a : set<int<64>> = null
+DECL ir_b : set<int<64>> = null
+DECL ir_aux : set<int<64>> = null
+DECL ir_imm : set<int<64>> = null
+DECL ir_pc : set<int<64>> = null
+DECL nrec : int<64> = 0
+
+# VR bookkeeping (1-based record indices; 0 = none)
+DECL nvr : int<64> = 0
+DECL vr_fdef : set<int<64>> = null   # first def
+DECL vr_ldef : set<int<64>> = null   # last def
+DECL vr_use : set<int<64>> = null    # last use
+DECL vr_nuse : set<int<64>> = null   # number of uses
+DECL li_pc_of_vr : set<int<64>> = null
+
+DECL vs : set<int<64>> = null        # virtual operand stack (VR ids)
+DECL vsp : int<64> = 0
+
+DECL hoisted_n : int<64> = 0
+DECL incdec_n : int<64> = 0
+DECL conv_bad : int<64> = 0
+
+DECL iv_s : set<int<64>> = null
+DECL iv_e : set<int<64>> = null
+DECL lab_rec2 : set<int<64>> = null   # label id -> record index of LABEL
+DECL order : set<int<64>> = null
+DECL vr_phys : set<int<64>> = null
+DECL vr_slot : set<int<64>> = null
+DECL vr_ispin : set<int<64>> = null
+DECL act_v : set<int<64>> = null
+DECL act_n : int<64> = 0
+DECL nspill : int<64> = 0
+DECL movnop : int<64> = 0
+
+DECL sym_used : set<int<64>> = null  # orig sym idx -> dense idx + 1
+DECL nsym2 : int<64> = 0
+
+DECL ob : buf<> = strbuf("")
+
+# counters for the dynamic model
+DECL dtbc : int<64> = 0
+DECL dtec : int<64> = 0
+DECL trip0 : int<64> = -1
+DECL tbc0 : int<64> = 0
+DECL tec0 : int<64> = 0
+
+# ------------------------------------------------------------------ helpers
+FUNC r8() : int<64> {
+    DECL v : int<64> = tbc[rp]
+    rp = rp + 1
+    RETURN v
+}
+FUNC rvar() : int<64> {
+    DECL v : int<64> = 0
+    DECL sh : int<64> = 0
+    DECL b : int<64> = r8()
+    WHILE b >= 128 {
+        v = v | ((b & 127) << sh)
+        sh = sh + 7
+        b = r8()
+    }
+    v = v | (b << sh)
+    RETURN v
+}
+FUNC rzig() : int<64> {
+    DECL v : int<64> = rvar()
+    DECL m : int<64> = 0
+    IF (v & 1) == 1 {
+        m = 0 - 1
+    }
+    RETURN ((v >>> 1) ^ m)
+}
+FUNC ap8(v : int<64>) {
+    ob[len(ob)] = v & 255
+}
+FUNC ap16(v : int<64>) {
+    ob[len(ob)] = v & 255
+    ob[len(ob)] = (v >>> 8) & 255
+}
+FUNC ap64(v : int<64>) {
+    ob[len(ob)] = v & 255
+    ob[len(ob)] = (v >>> 8) & 255
+    ob[len(ob)] = (v >>> 16) & 255
+    ob[len(ob)] = (v >>> 24) & 255
+    ob[len(ob)] = (v >>> 32) & 255
+    ob[len(ob)] = (v >>> 40) & 255
+    ob[len(ob)] = (v >>> 48) & 255
+    ob[len(ob)] = (v >>> 56) & 255
+}
+FUNC fallthrough(i : int<64>) : int<64> {
+    DECL o : int<64> = set_load(co_op, i)
+    IF o == 32 || o == 39 || o == 36 || o == 52 {
+        RETURN 0
+    }
+    RETURN 1
+}
+FUNC sym_of_addr(a : int<64>) : int<64> {
+    DECL sj : int<64> = 0
+    WHILE sj < nsym {
+        IF set_load(sy_ad, sj) == a {
+            RETURN sj
+        }
+        sj = sj + 1
+    }
+    RETURN -1
+}
+FUNC overlap(ra : int<64>, rb : int<64>) : int<64> {
+    DECL al : int<64> = set_load(rg_lo, ra)
+    DECL ah : int<64> = set_load(rg_hi, ra)
+    DECL bl : int<64> = set_load(rg_lo, rb)
+    DECL bh : int<64> = set_load(rg_hi, rb)
+    IF al < bl && bl <= ah {
+        RETURN 1
+    }
+    IF bl < al && al <= bh {
+        RETURN 1
+    }
+    RETURN 0
+}
+FUNC region_of(j : int<64>) : int<64> {
+    DECL best : int<64> = -1
+    DECL r : int<64> = 0
+    WHILE r < nr {
+        IF set_load(rg_lo, r) <= j && j <= set_load(rg_hi, r) {
+            IF best < 0 {
+                best = r
+            }
+            ELSE {
+                IF (set_load(rg_hi, r) - set_load(rg_lo, r)) < (set_load(rg_hi, best) - set_load(rg_lo, best)) {
+                    best = r
+                }
+            }
+        }
+        r = r + 1
+    }
+    RETURN best
+}
+
+# ------------------------------------------------------------------ IR emit
+# liveness is derived from the record fields themselves (d = def, a/b =
+# uses; -1 = none) so no call site can leak a stale def/use into a record.
+FUNC touch3(d : int<64>, aa : int<64>, bb : int<64>, idx : int<64>) {
+    DECL x : int<64> = idx + 1
+    IF d >= 0 {
+        IF set_load(vr_fdef, d) == 0 {
+            set_store(vr_fdef, d, x)
+        }
+        set_store(vr_ldef, d, x)
+    }
+    IF aa >= 0 {
+        set_store(vr_use, aa, x)
+        set_store(vr_nuse, aa, set_load(vr_nuse, aa) + 1)
+    }
+    IF bb >= 0 {
+        set_store(vr_use, bb, x)
+        set_store(vr_nuse, bb, set_load(vr_nuse, bb) + 1)
+    }
+}
+FUNC emit_rec(op2 : int<64>, d : int<64>, aa : int<64>, bb : int<64>, aux : int<64>, imm : int<64>, pcc : int<64>) {
+    set_store(ir_op, nrec, op2)
+    set_store(ir_d, nrec, d)
+    set_store(ir_a, nrec, aa)
+    set_store(ir_b, nrec, bb)
+    set_store(ir_aux, nrec, aux)
+    set_store(ir_imm, nrec, imm)
+    set_store(ir_pc, nrec, pcc)
+    touch3(d, aa, bb, nrec)
+    nrec = nrec + 1
+}
+FUNC new_vr() : int<64> {
+    DECL v : int<64> = nvr
+    nvr = nvr + 1
+    RETURN v
+}
+FUNC emit_wb(r : int<64>) {
+    DECL pk : int<64> = 0
+    WHILE pk < 5 {
+        DECL sl : int<64> = r * 5 + pk
+        IF set_load(pin_r, sl) == r + 1 {
+            DECL pv : int<64> = set_load(pin_vr, sl)
+            emit_rec(29, -1, pv, -1, set_load(pin_sx, sl), 0, set_load(rg_lo, r))
+        }
+        pk = pk + 1
+    }
+}
+
+# ------------------------------------------------------------------ parse
+FUNC parse_all() {
+    DECL sl : int<64> = 0
+    rp = 16
+    DECL i : int<64> = 0
+    WHILE i < 6 {
+        sl = rvar()
+        IF i == 1 { so1 = rp }
+        IF i == 2 { so2 = rp }
+        IF i == 3 { so3 = rp }
+        IF i == 5 { so5 = rp }
+        rp = rp + sl
+        i = i + 1
+    }
+    rp = so1
+    ncp = rvar()
+    DECL pi : int<64> = 0
+    WHILE pi < ncp {
+        DECL tg : int<64> = r8()
+        set_store(cp_t, pi, tg)
+        IF tg == 0 {
+            set_store(cp_i, pi, rzig())
+        }
+        ELSE IF tg == 1 {
+            rp = rp + 8
+            set_store(cp_i, pi, 0)
+        }
+        ELSE IF tg == 2 {
+            DECL sn : int<64> = rvar()
+            rp = rp + sn
+            set_store(cp_i, pi, 0)
+        }
+        ELSE IF tg == 3 {
+            set_store(cp_i, pi, 0)
+        }
+        ELSE {
+            set_store(cp_i, pi, r8())
+        }
+        pi = pi + 1
+    }
+    rp = so2
+    nsym = rvar()
+    DECL si : int<64> = 0
+    WHILE si < nsym {
+        DECL nl : int<64> = rvar()
+        rp = rp + nl
+        DECL ad : int<64> = rvar()
+        DECL tl : int<64> = rvar()
+        DECL ty0 : int<64> = tbc[rp]
+        DECL ty1 : int<64> = 0
+        IF tl >= 2 {
+            ty1 = tbc[rp + 1]
+        }
+        rp = rp + tl
+        DECL kd : int<64> = 2
+        IF ty0 == 105 {          # int
+            kd = 0
+        }
+        ELSE IF ty0 == 98 {      # bool(ok) / buf
+            kd = 0
+            IF ty1 == 117 {
+                kd = 2
+            }
+        }
+        ELSE IF ty0 == 102 {     # float
+            kd = 1
+        }
+        ELSE IF ty0 == 115 {     # set / str
+            kd = 3
+            IF ty1 == 101 {
+                kd = 4
+            }
+        }
+        ELSE IF ty0 == 100 {     # data
+            kd = 4
+        }
+        ELSE IF ty0 == 110 {     # null
+            kd = 0
+        }
+        set_store(sy_ad, si, ad)
+        set_store(sy_kind, si, kd)
+        si = si + 1
+    }
+    rp = so5
+    nfunc = rvar()
+    DECL fi : int<64> = 0
+    WHILE fi < nfunc {
+        DECL ft : int<64> = rvar()
+        rp = rp + ft
+        ft = rvar()
+        ft = rvar()
+        ft = rvar()
+        fi = fi + 1
+    }
+    rp = so3
+    ninstr = rvar()
+    DECL ci : int<64> = 0
+    WHILE ci < ninstr {
+        DECL op : int<64> = r8()
+        DECL a1 : int<64> = 0
+        IF op >= 240 {
+            a1 = op - 240
+            op = 240
+        }
+        ELSE IF op == 32 || op == 33 || op == 34 || op == 37 || op == 38 || op == 39 {
+            a1 = r8()
+            a1 = a1 | (r8() << 8)
+            a1 = a1 | (r8() << 16)
+            a1 = a1 | (r8() << 24)
+        }
+        ELSE IF op == 0 || op == 35 || op == 40 || op == 41 || op == 42 || op == 43 || op == 44 || op == 45 || op == 46 || op == 49 || op == 54 || op == 59 || op == 60 {
+            a1 = rvar()
+        }
+        ELSE IF op == 47 || op == 48 {
+            a1 = rvar()
+            ft = rvar()
+        }
+        set_store(co_op, ci, op)
+        set_store(co_a, ci, a1)
+        ci = ci + 1
+    }
+}
+
+# ------------------------------------------------------------------ eligibility
+FUNC check_elig() {
+    IF nfunc > 0 {
+        elig = 0
+        reas = strbuf("has-func")
+    }
+    IF ninstr == 0 {
+        elig = 0
+        reas = strbuf("empty")
+    }
+    IF elig == 1 {
+        IF set_load(co_op, ninstr - 1) != 52 {
+            elig = 0
+            reas = strbuf("no-halt-at-end")
+        }
+    }
+    DECL ei : int<64> = 0
+    WHILE ei < ninstr && elig == 1 {
+        DECL o : int<64> = set_load(co_op, ei)
+        DECL a : int<64> = set_load(co_a, ei)
+        DECL ok : int<64> = 1
+        IF o == 240 || o == 1 || o == 2 || o == 3 || o == 4 || o == 5 || o == 6 || o == 7 || o == 8 || o == 9 || o == 10 || o == 12 || o == 15 || o == 16 || o == 17 || o == 18 || o == 19 || o == 20 || o == 21 || o == 22 || o == 23 || o == 24 || o == 25 || o == 26 || o == 27 || o == 28 || o == 29 || o == 30 || o == 31 || o == 51 || o == 52 || o == 53 || o == 55 || o == 56 || o == 57 || o == 58 {
+            ok = 1
+        }
+        ELSE IF o == 0 {
+            IF set_load(cp_t, a) != 0 {
+                ok = 0
+                reas = strbuf("const-not-int")
+            }
+        }
+        ELSE IF o == 40 || o == 41 {
+            DECL sx : int<64> = sym_of_addr(a)
+            IF sx < 0 {
+                ok = 0
+                reas = strbuf("gv-unknown-addr")
+            }
+            ELSE {
+                IF set_load(sy_kind, sx) != 0 {
+                    ok = 0
+                    reas = strbuf("gv-not-int")
+                }
+            }
+        }
+        ELSE IF o == 32 || o == 33 || o == 34 || o == 37 || o == 39 {
+            IF a < 0 || a > ninstr {
+                ok = 0
+                reas = strbuf("jump-oob")
+            }
+        }
+        ELSE IF o == 50 || o == 54 {
+            ok = 1
+        }
+        ELSE {
+            ok = 0
+            IF o == 35 {
+                reas = strbuf("has-call")
+            }
+            ELSE IF o == 36 {
+                reas = strbuf("has-ret")
+            }
+            ELSE IF o == 59 || o == 60 {
+                reas = strbuf("has-locals")
+            }
+            ELSE IF o == 11 || o == 13 || o == 14 {
+                reas = strbuf("float-op")
+            }
+            ELSE {
+                reas = strbuf("op-unsupported")
+            }
+        }
+        IF ok == 0 {
+            elig = 0
+        }
+        ei = ei + 1
+    }
+}
+
+# ------------------------------------------------------------------ regions
+FUNC find_regions() {
+    DECL bi : int<64> = 0
+    WHILE bi < ninstr {
+        DECL o : int<64> = set_load(co_op, bi)
+        DECL a : int<64> = set_load(co_a, bi)
+        IF o == 32 || o == 33 || o == 34 || o == 39 {
+            IF a < bi && nr < 256 {
+                set_store(rg_lo, nr, a)
+                set_store(rg_hi, nr, bi)
+                set_store(rg_ph, nr, 1)
+                set_store(rg_isloop, nr, 0)
+                nr = nr + 1
+            }
+        }
+        IF o == 37 {
+            IF a < bi && nr < 256 {
+                DECL lo : int<64> = a
+                IF a >= 1 {
+                    IF set_load(co_op, a - 1) == 53 {
+                        lo = a - 1
+                    }
+                }
+                set_store(rg_lo, nr, lo)
+                set_store(rg_hi, nr, bi)
+                set_store(rg_ph, nr, 1)
+                set_store(rg_isloop, nr, 1)
+                nr = nr + 1
+            }
+        }
+        bi = bi + 1
+    }
+    # label demand: every jump target gets an id
+    DECL ji : int<64> = 0
+    WHILE ji < ninstr {
+        DECL o2 : int<64> = set_load(co_op, ji)
+        IF o2 == 32 || o2 == 33 || o2 == 34 || o2 == 37 || o2 == 39 {
+            DECL a2 : int<64> = set_load(co_a, ji)
+            set_store(pr_cnt, a2, set_load(pr_cnt, a2) + 1)
+            IF set_load(pc_lab, a2) == 0 {
+                set_store(pc_lab, a2, nlab + 1)
+                set_store(lab_pc, nlab, a2)
+                nlab = nlab + 1
+            }
+        }
+        ji = ji + 1
+    }
+    # region lo also needs a label slot for the preheader/label splice point
+    DECL r2 : int<64> = 0
+    WHILE r2 < nr {
+        DECL a3 : int<64> = set_load(rg_lo, r2)
+        IF set_load(pc_lab, a3) == 0 {
+            set_store(pc_lab, a3, nlab + 1)
+            set_store(lab_pc, nlab, a3)
+            nlab = nlab + 1
+        }
+        r2 = r2 + 1
+    }
+}
+
+FUNC analyze_regions() {
+    DECL r2 : int<64> = 0
+    WHILE r2 < nr {
+        DECL lo2 : int<64> = set_load(rg_lo, r2)
+        DECL hi2 : int<64> = set_load(rg_hi, r2)
+        DECL bad : int<64> = 0
+        DECL r3 : int<64> = 0
+        WHILE r3 < nr {
+            IF r3 != r2 {
+                IF overlap(r2, r3) == 1 {
+                    bad = 1
+                }
+            }
+            r3 = r3 + 1
+        }
+        # entry-locus: no outside jump may target any pc in [lo2..hi2]
+        DECL pj : int<64> = 0
+        WHILE pj < ninstr {
+            DECL o : int<64> = set_load(co_op, pj)
+            IF o == 32 || o == 33 || o == 34 || o == 37 || o == 39 {
+                DECL a : int<64> = set_load(co_a, pj)
+                IF pj < lo2 && a >= lo2 && a <= hi2 {
+                    bad = 1
+                }
+            }
+            pj = pj + 1
+        }
+        # exit-locus: every forward-exit target's preds must all be inside
+        DECL ej : int<64> = lo2
+        WHILE ej <= hi2 && bad == 0 {
+            DECL o2 : int<64> = set_load(co_op, ej)
+            IF o2 == 32 || o2 == 33 || o2 == 34 || o2 == 39 {
+                DECL a2 : int<64> = set_load(co_a, ej)
+                IF a2 > hi2 {
+                    DECL pk : int<64> = 0
+                    WHILE pk < ninstr {
+                        DECL o3 : int<64> = set_load(co_op, pk)
+                        IF o3 == 32 || o3 == 33 || o3 == 34 || o3 == 37 || o3 == 39 {
+                            IF set_load(co_a, pk) == a2 {
+                                IF pk < lo2 || pk > hi2 {
+                                    bad = 1
+                                }
+                            }
+                        }
+                        pk = pk + 1
+                    }
+                    IF a2 >= 1 {
+                        IF fallthrough(a2 - 1) == 1 {
+                            IF a2 - 1 < lo2 || a2 - 1 > hi2 {
+                                bad = 1
+                            }
+                        }
+                    }
+                }
+            }
+            ej = ej + 1
+        }
+        IF bad == 1 {
+            set_store(rg_ph, r2, 0)
+        }
+        ELSE {
+            # select up to 5 pin candidates by use count
+            DECL picked : int<64> = 0
+            WHILE picked < 5 {
+                DECL besta : int<64> = -1
+                DECL bests : int<64> = 0
+                DECL gi2 : int<64> = lo2
+                WHILE gi2 <= hi2 {
+                    DECL o5 : int<64> = set_load(co_op, gi2)
+                    IF o5 == 40 || o5 == 41 {
+                        DECL a5 : int<64> = set_load(co_a, gi2)
+                        IF set_load(ad_pin, a5) == 0 {
+                            DECL sc : int<64> = 0
+                            DECL gi3 : int<64> = lo2
+                            WHILE gi3 <= hi2 {
+                                DECL o6 : int<64> = set_load(co_op, gi3)
+                                IF o6 == 40 || o6 == 41 {
+                                    IF set_load(co_a, gi3) == a5 {
+                                        sc = sc + 1
+                                    }
+                                }
+                                gi3 = gi3 + 1
+                            }
+                            IF sc > bests {
+                                bests = sc
+                                besta = a5
+                            }
+                        }
+                    }
+                    gi2 = gi2 + 1
+                }
+                IF besta < 0 {
+                    picked = 5
+                }
+                ELSE {
+                    DECL slot : int<64> = r2 * 5 + picked
+                    set_store(pin_r, slot, r2 + 1)
+                    set_store(pin_ad, slot, besta)
+                    set_store(pin_sx, slot, sym_of_addr(besta))
+                    set_store(ad_pin, besta, slot + 1)
+                    picked = picked + 1
+                }
+            }
+        }
+        # LI hoisting marks (independent of pinning)
+        DECL hj : int<64> = lo2
+        WHILE hj <= hi2 {
+            DECL o7 : int<64> = set_load(co_op, hj)
+            IF o7 == 240 || o7 == 0 {
+                IF set_load(lih, hj) == 0 {
+                    set_store(lih, hj, 1)
+                    set_store(li_r, hj, r2)
+                }
+            }
+            hj = hj + 1
+        }
+        r2 = r2 + 1
+    }
+    # exit write-back anchors
+    DECL r8v : int<64> = 0
+    WHILE r8v < nr {
+        IF set_load(rg_ph, r8v) == 1 {
+            DECL lo3 : int<64> = set_load(rg_lo, r8v)
+            DECL hi3 : int<64> = set_load(rg_hi, r8v)
+            DECL ej2 : int<64> = lo3
+            WHILE ej2 <= hi3 {
+                DECL o8 : int<64> = set_load(co_op, ej2)
+                IF o8 == 32 || o8 == 33 || o8 == 34 || o8 == 39 {
+                    DECL a8 : int<64> = set_load(co_a, ej2)
+                    IF a8 > hi3 {
+                        set_store(wb_post, a8, r8v + 1)
+                    }
+                }
+                ej2 = ej2 + 1
+            }
+            IF fallthrough(hi3) == 1 {
+                IF hi3 + 1 < ninstr {
+                    set_store(wb_pre, hi3 + 1, r8v + 1)
+                }
+            }
+        }
+        r8v = r8v + 1
+    }
+}
+
+# ------------------------------------------------------------------ convert
+FUNC convert_one(pco : int<64>) {
+    # preheader splices at this pc (pin GVLs; hoisted LIs)
+    # fallthrough-exit write-backs anchored at this pc run FIRST (a previous
+    # region's exit may coincide with this pc's own preheader)
+    IF set_load(wb_pre, pco) > 0 {
+        emit_wb(set_load(wb_pre, pco) - 1)
+    }
+    DECL r4 : int<64> = 0
+    WHILE r4 < nr {
+        IF set_load(rg_lo, r4) == pco && set_load(rg_ph, r4) == 1 {
+            DECL pk2 : int<64> = 0
+            WHILE pk2 < 5 {
+                DECL sl2 : int<64> = r4 * 5 + pk2
+                IF set_load(pin_r, sl2) == r4 + 1 {
+                    DECL pvv : int<64> = new_vr()
+                    set_store(pin_vr, sl2, pvv)
+                    set_store(vr_ispin, pvv, 1)
+                    emit_rec(28, pvv, -1, -1, set_load(pin_sx, sl2), 0, pco)
+                }
+                pk2 = pk2 + 1
+            }
+        }
+        r4 = r4 + 1
+    }
+    DECL hq : int<64> = 0
+    WHILE hq < ninstr {
+        IF set_load(lih, hq) == 1 {
+            IF set_load(rg_lo, set_load(li_r, hq)) == pco {
+                DECL vd : int<64> = new_vr()
+                set_store(li_vr, hq, vd)
+                set_store(li_pc_of_vr, vd, 1)
+                DECL im : int<64> = 0
+                IF set_load(co_op, hq) == 240 {
+                    im = set_load(co_a, hq)
+                }
+                ELSE {
+                    im = set_load(cp_i, set_load(co_a, hq))
+                }
+                emit_rec(1, vd, -1, -1, 0, im, pco)
+                hoisted_n = hoisted_n + 1
+            }
+        }
+        hq = hq + 1
+    }
+    # label record
+    IF set_load(pc_lab, pco) > 0 {
+        emit_rec(37, -1, -1, -1, set_load(pc_lab, pco) - 1, 0, pco)
+    }
+    # exit write-backs AFTER the label (jz/jnz/jmp targets)
+    IF set_load(wb_post, pco) > 0 {
+        emit_wb(set_load(wb_post, pco) - 1)
+    }
+    DECL o : int<64> = set_load(co_op, pco)
+    DECL a : int<64> = set_load(co_a, pco)
+    DECL v1 : int<64> = 0
+    DECL v2 : int<64> = 0
+    DECL vd2 : int<64> = 0
+    IF o == 240 || o == 0 {
+        IF set_load(lih, pco) == 1 {
+            set_store(vs, vsp, set_load(li_vr, pco))
+            vsp = vsp + 1
+        }
+        ELSE {
+            vd2 = new_vr()
+            set_store(li_pc_of_vr, vd2, 1)
+            DECL im2 : int<64> = a
+            IF o == 0 {
+                im2 = set_load(cp_i, a)
+            }
+            emit_rec(1, vd2, -1, -1, 0, im2, pco)
+            set_store(vs, vsp, vd2)
+            vsp = vsp + 1
+        }
+    }
+    ELSE IF o == 1 || o == 6 {
+        vsp = vsp - 1
+    }
+    ELSE IF o == 7 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 2
+        set_store(vs, vsp, v1)
+        vsp = vsp + 1
+    }
+    ELSE IF o == 2 {
+        set_store(vs, vsp, set_load(vs, vsp - 1))
+        vsp = vsp + 1
+    }
+    ELSE IF o == 3 {
+        v1 = set_load(vs, vsp - 1)
+        set_store(vs, vsp - 1, set_load(vs, vsp - 2))
+        set_store(vs, vsp - 2, v1)
+    }
+    ELSE IF o == 4 {
+        v1 = set_load(vs, vsp - 3)
+        v2 = set_load(vs, vsp - 2)
+        DECL v3x : int<64> = set_load(vs, vsp - 1)
+        set_store(vs, vsp - 3, v2)
+        set_store(vs, vsp - 2, v3x)
+        set_store(vs, vsp - 1, v1)
+    }
+    ELSE IF o == 5 {
+        set_store(vs, vsp, set_load(vs, vsp - 2))
+        vsp = vsp + 1
+    }
+    ELSE IF o == 8 || o == 9 || o == 10 || o == 12 || o == 18 || o == 19 || o == 20 || o == 22 || o == 23 || o == 24 || o == 25 || o == 26 || o == 27 || o == 28 || o == 29 || o == 30 || o == 31 || o == 56 || o == 57 || o == 58 {
+        v2 = set_load(vs, vsp - 1)
+        v1 = set_load(vs, vsp - 2)
+        vsp = vsp - 2
+        DECL irop : int<64> = 3
+        IF o == 9 { irop = 4 }
+        IF o == 10 { irop = 5 }
+        IF o == 12 { irop = 6 }
+        IF o == 18 { irop = 8 }
+        IF o == 19 { irop = 9 }
+        IF o == 20 { irop = 10 }
+        IF o == 22 { irop = 11 }
+        IF o == 23 { irop = 12 }
+        IF o == 24 { irop = 13 }
+        IF o == 25 { irop = 14 }
+        IF o == 56 { irop = 7 }
+        IF o == 26 { irop = 20 }
+        IF o == 27 { irop = 21 }
+        IF o == 28 { irop = 22 }
+        IF o == 29 { irop = 23 }
+        IF o == 30 { irop = 24 }
+        IF o == 31 { irop = 25 }
+        IF o == 57 { irop = 26 }
+        IF o == 58 { irop = 27 }
+        # 2.4 partial: fold +/- 1/-1 (only when the LI is used exactly once
+        # here and is not the other operand)
+        DECL folded : int<64> = 0
+        DECL usev : int<64> = v1
+        DECL news : int<64> = irop
+        IF irop == 3 || irop == 4 {
+            DECL liv : int<64> = v2
+            DECL oth : int<64> = v1
+            IF v1 == v2 {
+                liv = -1
+            }
+            IF liv >= 0 && set_load(li_pc_of_vr, liv) == 1 && set_load(vr_nuse, liv) == 0 {
+                DECL lsrc : int<64> = set_load(vr_fdef, liv) - 1
+                IF lsrc >= 0 {
+                    IF set_load(ir_op, lsrc) == 1 {
+                        DECL lim : int<64> = set_load(ir_imm, lsrc)
+                        IF lim == 1 || lim == (0 - 1) {
+                            IF irop == 3 {
+                                IF lim == 1 { news = 16 }
+                                ELSE { news = 17 }
+                            }
+                            ELSE {
+                                IF lim == 1 { news = 17 }
+                                ELSE { news = 16 }
+                            }
+                            folded = 1
+                            set_store(ir_op, lsrc, 0)
+                            usev = oth
+                        }
+                    }
+                }
+            }
+            IF folded == 0 && irop == 3 {
+                liv = v1
+                oth = v2
+                IF v1 == v2 {
+                    liv = -1
+                }
+                IF liv >= 0 && set_load(li_pc_of_vr, liv) == 1 && set_load(vr_nuse, liv) == 0 {
+                    DECL lsrc2 : int<64> = set_load(vr_fdef, liv) - 1
+                    IF lsrc2 >= 0 {
+                        IF set_load(ir_op, lsrc2) == 1 {
+                            DECL lim2 : int<64> = set_load(ir_imm, lsrc2)
+                            IF lim2 == 1 {
+                                news = 16
+                                folded = 1
+                                set_store(ir_op, lsrc2, 0)
+                                usev = oth
+                            }
+                            ELSE IF lim2 == (0 - 1) {
+                                news = 17
+                                folded = 1
+                                set_store(ir_op, lsrc2, 0)
+                                usev = oth
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        vd2 = new_vr()
+        IF folded == 1 {
+            incdec_n = incdec_n + 1
+            emit_rec(news, vd2, usev, -1, 0, 0, pco)
+        }
+        ELSE {
+            emit_rec(irop, vd2, v1, v2, 0, 0, pco)
+        }
+        set_store(vs, vsp, vd2)
+        vsp = vsp + 1
+    }
+    ELSE IF o == 15 || o == 16 || o == 17 || o == 21 || o == 55 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        vd2 = new_vr()
+        DECL irop2 : int<64> = 15
+        IF o == 16 { irop2 = 16 }
+        IF o == 17 { irop2 = 17 }
+        IF o == 21 { irop2 = 18 }
+        IF o == 55 { irop2 = 19 }
+        emit_rec(irop2, vd2, v1, -1, 0, 0, pco)
+        set_store(vs, vsp, vd2)
+        vsp = vsp + 1
+    }
+    ELSE IF o == 40 {
+        DECL slot2 : int<64> = set_load(ad_pin, a)
+        vd2 = new_vr()
+        DECL pinok2 : int<64> = 0
+        IF slot2 > 0 {
+            IF set_load(pin_r, slot2 - 1) - 1 == region_of(pco) {
+                pinok2 = 1
+            }
+        }
+        IF pinok2 == 1 {
+            emit_rec(2, vd2, set_load(pin_vr, slot2 - 1), -1, 0, 0, pco)
+        }
+        ELSE {
+            emit_rec(28, vd2, -1, -1, sym_of_addr(a), 0, pco)
+        }
+        set_store(vs, vsp, vd2)
+        vsp = vsp + 1
+    }
+    ELSE IF o == 41 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        DECL slot3 : int<64> = set_load(ad_pin, a)
+        DECL pinok3 : int<64> = 0
+        IF slot3 > 0 {
+            IF set_load(pin_r, slot3 - 1) - 1 == region_of(pco) {
+                pinok3 = 1
+            }
+        }
+        IF pinok3 == 1 {
+            emit_rec(2, set_load(pin_vr, slot3 - 1), v1, -1, 0, 0, pco)
+        }
+        ELSE {
+            emit_rec(29, -1, v1, -1, sym_of_addr(a), 0, pco)
+        }
+    }
+    ELSE IF o == 54 {
+        vd2 = new_vr()
+        emit_rec(30, vd2, -1, -1, a, 0, pco)
+        set_store(vs, vsp, vd2)
+        vsp = vsp + 1
+    }
+    ELSE IF o == 53 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@loopinit")
+        }
+        emit_rec(31, -1, v1, -1, 0, 0, pco)
+    }
+    ELSE IF o == 37 {
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@loop")
+        }
+        emit_rec(32, -1, -1, -1, set_load(pc_lab, a) - 1, 0, pco)
+    }
+    ELSE IF o == 32 || o == 39 {
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@jmp")
+        }
+        emit_rec(33, -1, -1, -1, set_load(pc_lab, a) - 1, 0, pco)
+    }
+    ELSE IF o == 33 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@jz")
+        }
+        emit_rec(34, -1, v1, -1, set_load(pc_lab, a) - 1, 0, pco)
+    }
+    ELSE IF o == 34 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@jnz")
+        }
+        emit_rec(35, -1, v1, -1, set_load(pc_lab, a) - 1, 0, pco)
+    }
+    ELSE IF o == 50 {
+        v1 = set_load(vs, vsp - 1)
+        vsp = vsp - 1
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@out")
+        }
+        emit_rec(36, -1, v1, -1, 0, 0, pco)
+    }
+    ELSE IF o == 51 {
+        vsp = vsp
+    }
+    ELSE IF o == 52 {
+        IF vsp != 0 {
+            conv_bad = 1
+            reas = strbuf("stack@halt")
+        }
+        emit_rec(38, -1, -1, -1, 0, 0, pco)
+    }
+}
+
+FUNC convert_all() {
+    DECL pco : int<64> = 0
+    WHILE pco < ninstr && conv_bad == 0 {
+        convert_one(pco)
+        pco = pco + 1
+    }
+    IF conv_bad == 1 {
+        elig = 0
+    }
+}
+
+# ------------------------------------------------------------------ liveness + scan
+FUNC liveness() {
+    DECL vi : int<64> = 0
+    WHILE vi < nvr {
+        DECL fd : int<64> = set_load(vr_fdef, vi) - 1
+        DECL le : int<64> = set_load(vr_ldef, vi) - 1
+        IF set_load(vr_use, vi) - 1 > le {
+            le = set_load(vr_use, vi) - 1
+        }
+        set_store(iv_s, vi, fd)
+        set_store(iv_e, vi, le)
+        set_store(order, vi, vi)
+        vi = vi + 1
+    }
+    # insertion sort by start
+    DECL i1 : int<64> = 1
+    WHILE i1 < nvr {
+        DECL key : int<64> = set_load(order, i1)
+        DECL ks : int<64> = set_load(iv_s, key)
+        DECL j1 : int<64> = i1 - 1
+        DECL cont : int<64> = 1
+        WHILE cont == 1 {
+            IF j1 < 0 {
+                cont = 0
+            }
+            ELSE {
+                IF set_load(iv_s, set_load(order, j1)) > ks {
+                    set_store(order, j1 + 1, set_load(order, j1))
+                    j1 = j1 - 1
+                }
+                ELSE {
+                    cont = 0
+                }
+            }
+        }
+        set_store(order, j1 + 1, key)
+        i1 = i1 + 1
+    }
+}
+
+# interval extension over backward edges (standard linear-scan loop rule):
+# any VR defined before a loop-back target and live at-or-after it is alive
+# on the back edge, so its interval must cover the whole loop.  Without
+# this, a hoisted (or any preheader) value collides with loop-body VRs
+# whose linear intervals merely sit later in program order.
+FUNC extend_loops() {
+    DECL rj : int<64> = 0
+    WHILE rj < nrec {
+        IF set_load(ir_op, rj) == 37 {
+            set_store(lab_rec2, set_load(ir_aux, rj), rj)
+        }
+        rj = rj + 1
+    }
+    DECL rk : int<64> = 0
+    WHILE rk < nrec {
+        DECL opk : int<64> = set_load(ir_op, rk)
+        IF opk == 32 || opk == 33 || opk == 34 || opk == 35 {
+            DECL tgt : int<64> = set_load(lab_rec2, set_load(ir_aux, rk))
+            IF tgt < rk {
+                DECL v : int<64> = 0
+                WHILE v < nvr {
+                    IF set_load(iv_s, v) < tgt && set_load(iv_e, v) >= tgt {
+                        IF set_load(iv_e, v) < rk {
+                            set_store(iv_e, v, rk)
+                        }
+                    }
+                    v = v + 1
+                }
+            }
+        }
+        rk = rk + 1
+    }
+}
+
+FUNC scan() {
+    DECL oi : int<64> = 0
+    WHILE oi < nvr {
+        DECL cur : int<64> = set_load(order, oi)
+        DECL cs : int<64> = set_load(iv_s, cur)
+        DECL ce : int<64> = set_load(iv_e, cur)
+        # expire old
+        DECL ai : int<64> = 0
+        WHILE ai < act_n {
+            DECL av : int<64> = set_load(act_v, ai)
+            IF set_load(iv_e, av) < cs {
+                DECL aj : int<64> = ai
+                WHILE aj < act_n - 1 {
+                    set_store(act_v, aj, set_load(act_v, aj + 1))
+                    aj = aj + 1
+                }
+                act_n = act_n - 1
+                ai = ai - 1
+            }
+            ai = ai + 1
+        }
+        # coalescing preference: a def-by-MOV from a pinned VR takes the
+        # pin's home (the MOV then coalesces to a NOP — pin values live in
+        # one home for the whole region, so the alias is sound)
+        DECL pref : int<64> = -1
+        DECL fdr : int<64> = set_load(iv_s, cur)
+        IF set_load(ir_op, fdr) == 2 {
+            DECL srcv : int<64> = set_load(ir_a, fdr)
+            IF srcv >= 0 {
+                IF set_load(vr_ispin, srcv) == 1 {
+                    DECL ph0 : int<64> = set_load(vr_phys, srcv)
+                    IF ph0 != 255 {
+                        pref = ph0
+                    }
+                }
+            }
+        }
+        IF pref >= 0 {
+            set_store(act_v, act_n, cur)
+            act_n = act_n + 1
+            set_store(vr_phys, cur, pref)
+        }
+        ELSE {
+        # free home = smallest not used by act
+        DECL fh : int<64> = 0
+        DECL found : int<64> = -1
+        WHILE fh < 7 && found < 0 {
+            DECL used : int<64> = 0
+            DECL ai2 : int<64> = 0
+            WHILE ai2 < act_n {
+                IF set_load(vr_phys, set_load(act_v, ai2)) == fh {
+                    used = 1
+                }
+                ai2 = ai2 + 1
+            }
+            IF used == 0 {
+                found = fh
+            }
+            fh = fh + 1
+        }
+        IF found >= 0 {
+            set_store(act_v, act_n, cur)
+            act_n = act_n + 1
+            set_store(vr_phys, cur, found)
+        }
+        ELSE {
+            # spill the interval with the farthest end
+            DECL far_i : int<64> = -1
+            DECL far_e : int<64> = ce + 1
+            DECL ai3 : int<64> = 0
+            WHILE ai3 < act_n {
+                DECL av2 : int<64> = set_load(act_v, ai3)
+                IF set_load(iv_e, av2) >= far_e {
+                    far_e = set_load(iv_e, av2)
+                    far_i = ai3
+                }
+                ai3 = ai3 + 1
+            }
+            IF far_i < 0 {
+                set_store(vr_phys, cur, 255)
+                set_store(vr_slot, cur, nspill)
+                nspill = nspill + 1
+            }
+            ELSE {
+                DECL far_v : int<64> = set_load(act_v, far_i)
+                DECL hom : int<64> = set_load(vr_phys, far_v)
+                set_store(vr_phys, far_v, 255)
+                set_store(vr_slot, far_v, nspill)
+                nspill = nspill + 1
+                set_store(act_v, far_i, cur)
+                set_store(vr_phys, cur, hom)
+            }
+        }
+        }
+        oi = oi + 1
+    }
+}
+
+FUNC to_phys() {
+    DECL rj : int<64> = 0
+    WHILE rj < nrec {
+        DECL op5 : int<64> = set_load(ir_op, rj)
+        DECL d5 : int<64> = set_load(ir_d, rj)
+        DECL a5 : int<64> = set_load(ir_a, rj)
+        DECL b5 : int<64> = set_load(ir_b, rj)
+        IF d5 >= 0 {
+            IF set_load(vr_phys, d5) == 255 {
+                set_store(ir_d, rj, 128 + set_load(vr_slot, d5))
+            }
+            ELSE {
+                set_store(ir_d, rj, set_load(vr_phys, d5))
+            }
+        }
+        IF a5 >= 0 {
+            IF set_load(vr_phys, a5) == 255 {
+                set_store(ir_a, rj, 128 + set_load(vr_slot, a5))
+            }
+            ELSE {
+                set_store(ir_a, rj, set_load(vr_phys, a5))
+            }
+        }
+        IF b5 >= 0 {
+            IF set_load(vr_phys, b5) == 255 {
+                set_store(ir_b, rj, 128 + set_load(vr_slot, b5))
+            }
+            ELSE {
+                set_store(ir_b, rj, set_load(vr_phys, b5))
+            }
+        }
+        IF op5 == 2 {
+            IF d5 >= 0 && a5 >= 0 {
+                IF set_load(ir_d, rj) == set_load(ir_a, rj) {
+                    set_store(ir_op, rj, 0)
+                    movnop = movnop + 1
+                }
+            }
+        }
+        rj = rj + 1
+    }
+}
+
+# ------------------------------------------------------------------ emit
+FUNC emit_tec() {
+    # dense sym table
+    DECL rj2 : int<64> = 0
+    WHILE rj2 < nrec {
+        DECL op6 : int<64> = set_load(ir_op, rj2)
+        IF op6 == 28 || op6 == 29 {
+            DECL sx6 : int<64> = set_load(ir_aux, rj2)
+            IF set_load(sym_used, sx6) == 0 {
+                set_store(sym_used, sx6, nsym2 + 1)
+                nsym2 = nsym2 + 1
+            }
+        }
+        rj2 = rj2 + 1
+    }
+    DECL rj3 : int<64> = 0
+    WHILE rj3 < nrec {
+        DECL op7 : int<64> = set_load(ir_op, rj3)
+        IF op7 == 28 || op7 == 29 {
+            set_store(ir_aux, rj3, set_load(sym_used, set_load(ir_aux, rj3)) - 1)
+        }
+        rj3 = rj3 + 1
+    }
+    ob[len(ob)] = 84
+    ob[len(ob)] = 69
+    ob[len(ob)] = 67
+    ob[len(ob)] = 82
+    ob[len(ob)] = 69
+    ob[len(ob)] = 71
+    ob[len(ob)] = 0
+    ob[len(ob)] = 0
+    ap64(1)
+    ap64(nvr)
+    ap64(nrec)
+    ap64(nlab)
+    ap64(14)
+    ap64(nspill)
+    ap64(nsym2)
+    ap64(1)
+    ap16(3)
+    ap16(10)
+    ap16(11)
+    ap16(12)
+    ap16(13)
+    ap16(14)
+    ap16(15)
+    ap16(0)
+    ap16(1)
+    ap16(2)
+    ap16(6)
+    ap16(7)
+    ap16(8)
+    ap16(9)
+    DECL rj4 : int<64> = 0
+    WHILE rj4 < nvr {
+        ap8(set_load(vr_phys, rj4))
+        rj4 = rj4 + 1
+    }
+    DECL rj5 : int<64> = 0
+    WHILE rj5 < nvr {
+        IF set_load(vr_phys, rj5) == 255 {
+            ap8(set_load(vr_slot, rj5))
+        }
+        ELSE {
+            ap8(255)
+        }
+        rj5 = rj5 + 1
+    }
+    DECL rj6 : int<64> = 0
+    WHILE rj6 < nsym {
+        IF set_load(sym_used, rj6) > 0 {
+            ap64(set_load(sy_ad, rj6))
+            ap64(0)
+        }
+        rj6 = rj6 + 1
+    }
+    DECL rj7 : int<64> = 0
+    WHILE rj7 < nrec {
+        ap8(set_load(ir_op, rj7))
+        DECL dd : int<64> = set_load(ir_d, rj7)
+        IF dd < 0 { dd = 255 }
+        ap8(dd)
+        DECL aa2 : int<64> = set_load(ir_a, rj7)
+        IF aa2 < 0 { aa2 = 255 }
+        ap8(aa2)
+        DECL bb2 : int<64> = set_load(ir_b, rj7)
+        IF bb2 < 0 { bb2 = 255 }
+        ap8(bb2)
+        DECL ax2 : int<64> = set_load(ir_aux, rj7)
+        ap8(ax2 & 255)
+        ap8((ax2 >>> 8) & 255)
+        ap8((ax2 >>> 16) & 255)
+        ap8((ax2 >>> 24) & 255)
+        ap64(set_load(ir_imm, rj7))
+        rj7 = rj7 + 1
+    }
+    save(arg(1), ob)
+}
+
+# ------------------------------------------------------------------ dynamic model
+FUNC dyn_model() {
+    DECL r7 : int<64> = 0
+    WHILE r7 < nr {
+        IF set_load(rg_isloop, r7) == 1 {
+            DECL body0 : int<64> = set_load(rg_lo, r7) + 1
+            DECL trip : int<64> = -1
+            IF body0 >= 2 {
+                DECL pcnt : int<64> = body0 - 2
+                DECL o : int<64> = set_load(co_op, pcnt)
+                IF o == 240 {
+                    trip = set_load(co_a, pcnt)
+                }
+                IF o == 0 {
+                    trip = set_load(cp_i, set_load(co_a, pcnt))
+                }
+            }
+            IF trip > 0 && trip < 1000000000 {
+                DECL lo7 : int<64> = set_load(rg_lo, r7)
+                DECL hi7 : int<64> = set_load(rg_hi, r7)
+                DECL wbody_tbc : int<64> = hi7 - lo7           # instrs in (lo..hi]
+                DECL wbody_tec : int<64> = 0
+                DECL ho : int<64> = 0
+                DECL rj8 : int<64> = 0
+                WHILE rj8 < nrec {
+                    DECL ppc : int<64> = set_load(ir_pc, rj8)
+                    DECL opx : int<64> = set_load(ir_op, rj8)
+                    IF opx != 0 && opx != 37 {
+                        IF ppc > lo7 && ppc <= hi7 {
+                            wbody_tec = wbody_tec + 1
+                        }
+                        IF ppc == lo7 {
+                            IF opx == 1 || opx == 28 || opx == 29 || opx == 31 {
+                                ho = ho + 1
+                            }
+                        }
+                    }
+                    rj8 = rj8 + 1
+                }
+                dtbc = dtbc + 1 + wbody_tbc * trip
+                dtec = dtec + 1 + ho + wbody_tec * trip
+                IF trip0 < 0 {
+                    trip0 = trip
+                    tbc0 = 1 + wbody_tbc * trip
+                    tec0 = 1 + ho + wbody_tec * trip
+                }
+            }
+        }
+        r7 = r7 + 1
+    }
+}
+
+# ------------------------------------------------------------------ driver
+IF tbc == null {
+    YIELD "regalloc: cannot read input"
+}
+ELSE {
+    parse_all()
+    check_elig()
+    IF elig == 1 {
+        find_regions()
+        analyze_regions()
+        convert_all()
+    }
+    IF elig == 1 {
+        liveness()
+        extend_loops()
+        scan()
+        to_phys()
+        IF nspill > 120 {
+            elig = 0
+            reas = strbuf("spill-overflow")
+        }
+    }
+    IF elig == 1 {
+        emit_tec()
+        dyn_model()
+        YIELD "regalloc"
+        YIELD ninstr
+        YIELD nvr
+        YIELD nspill
+        YIELD nr
+        YIELD hoisted_n
+        YIELD movnop
+        YIELD incdec_n
+        YIELD nrec
+        YIELD dtbc
+        YIELD dtec
+        YIELD trip0
+        YIELD tbc0
+        YIELD tec0
+        YIELD "wrote"
+        YIELD 0
+    }
+    ELSE {
+        YIELD "regalloc"
+        YIELD ninstr
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD 0
+        YIELD -1
+        YIELD 0
+        YIELD 0
+        YIELD "ineligible"
+        YIELD mkstr(reas)
+    }
+}

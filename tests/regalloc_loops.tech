@@ -1,0 +1,29 @@
+# tests/regalloc_loops.tech — L2 certificate: loops with conditionals,
+# idiv/mod, shifts and logical ops inside loop bodies. Eligible.
+DECL a : int<64> = 0
+DECL b : int<64> = 17
+DECL i : int<64> = 0
+WHILE i < 100 {
+    IF (i % 2) == 0 {
+        a = a + i
+    }
+    ELSE {
+        a = a - (i //// 3)
+    }
+    IF i >= 90 && i <= 95 {
+        b = b + (i << 1)
+    }
+    i = i + 1
+}
+YIELD a
+YIELD b
+DECL c : int<64> = 0
+FLOW f ...[0..64] {
+    c = c + ($i >>> 2) - ($i & 7)
+}
+YIELD c
+DECL d : int<64> = 1
+FLOW f ...[0..10] {
+    d = d * 2 + 1
+}
+YIELD d

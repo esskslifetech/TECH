@@ -1,0 +1,35 @@
+# tests/regalloc_stack.tech — L2 certificate: straight-line arith/unary/
+# logic battery over int scalars (the .tech-source-reachable op set).
+DECL x : int<64> = 7
+DECL y : int<64> = 9
+DECL z : int<64> = -13
+YIELD x + y
+YIELD x * y - z
+YIELD z //// 4
+YIELD z % 4
+YIELD x ^ y
+YIELD x | y
+YIELD x & y
+YIELD x << 2
+YIELD z >> 1
+YIELD z >>> 1
+YIELD 0 - x
+x = x + 1
+YIELD x
+y = y - 1
+YIELD y
+YIELD x == y
+YIELD x != y
+YIELD (x > 2) && (y < 100)
+YIELD (x > 100) || (y == 8)
+IF x >= 8 {
+    YIELD 42
+}
+ELSE {
+    YIELD 43
+}
+DECL w : int<64> = 5
+WHILE w > 0 {
+    w = w - 1
+}
+YIELD w

@@ -1,0 +1,14 @@
+# tests/regalloc_sum.tech — L2 certificate: sum loop (WHILE + FLOW), the
+# canonical register-promotion case. Eligible for mcp/regalloc.tech.
+DECL s : int<64> = 0
+DECL i : int<64> = 0
+WHILE i < 1000 {
+    s = s + i
+    i = i + 1
+}
+YIELD s
+DECL t : int<64> = 0
+FLOW f ...[0..500] {
+    t = t + $i * 2 - 3
+}
+YIELD t

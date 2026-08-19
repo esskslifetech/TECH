@@ -1752,8 +1752,304 @@ static int emit_riscv64(EBuf *e){
 /* ---------------- loader / runner ---------------- */
 typedef void (*jitfn)(int64_t *stack, int64_t *out, int64_t *outn, int64_t *glob, uint8_t *flags);
 
+/* ---------------- L2: .tec register-IR -> x86-64 (plan 2.1-2.3) -----------
+ * Consumes a .tec from mcp/regalloc.tech and emits native code that keeps
+ * every value in the linear-scanned homes (rbx, r10..r15) with spills to a
+ * C-stack frame.  No operand stack, no PUSH/POP/DUP/SWAP/DROP records —
+ * those ops never reach here (2.3).  Entry ABI identical to jit_compile:
+ * fn(rdi=stack, rsi=out, rdx=&outn, rcx=glob, r8=flags); glob slots are the
+ * .tec's dense sym table, numeric-only (v1 eligibility guaranteed that).
+ *
+ * Frame layout (rbp frame, 5 callee-saved regs preserved):
+ *   [rsp+0]  out ptr       [rsp+8]  &outn       [rsp+16] glob      [rsp+24] flags
+ *   [rsp+32 ..] spill slots (slot*8)
+ *   [rsp+32+nspill*8 .. +6144] loop-cell stack, r9 growing downward
+ *
+ * Constraint-reserved: rax/rdx idiv+OUT index scratch; rcx shift count and
+ * glob-reload scratch.  All emitted instructions use disp32 for rsp slots.
+ */
+static uint8_t *tecd; static long tecn; static size_t tecp;
+static int64_t nglob_out;
+static uint8_t tr8(void){ return tecp<(size_t)tecn?tecd[tecp++]:0; }
+static uint64_t tr64(void){ uint64_t v=0; for(int i=0;i<8;i++) v|=((uint64_t)tr8())<<(8*i); return v; }
+static uint16_t tr16(void){ uint16_t v=tr8(); return (uint16_t)(v|((uint16_t)tr8()<<8)); }
+
+static const int home_enc[7]={3,10,11,12,13,14,15};   /* rbx r10 r11 r12 r13 r14 r15 */
+
+/* low-level x86 emitters; enc inputs are architectural (0..15) */
+static void xrex(EBuf*e,int rhi,int bhi){ eput(e,(uint8_t)(0x48|((rhi?1:0)<<2)|(bhi?1:0))); }
+static void xmodrm(EBuf*e,int mod,int reg,int rm){ eput(e,(uint8_t)(((mod&3)<<6)|((reg&7)<<3)|(rm&7))); }
+static void xmov_rr(EBuf*e,int d,int s){ if(d==s)return; xrex(e,(s>>3)&1,(d>>3)&1); eput(e,0x89); xmodrm(e,3,s,d); }
+static void xmov_ldrsp(EBuf*e,int d,int off){ xrex(e,(d>>3)&1,0); eput(e,0x8B); xmodrm(e,2,d,4); eput(e,0x24); eimm32(e,off); }
+static void xmov_strsp(EBuf*e,int off,int s){ xrex(e,(s>>3)&1,0); eput(e,0x89); xmodrm(e,2,s,4); eput(e,0x24); eimm32(e,off); }
+static void xmov_ri(EBuf*e,int d,int64_t imm){
+    if((int64_t)(int32_t)imm==imm){ xrex(e,0,(d>>3)&1); eput(e,0xC7); xmodrm(e,3,0,d); eimm32(e,(int32_t)imm); }
+    else { xrex(e,0,(d>>3)&1); eput(e,(uint8_t)(0xB8+(d&7))); er64(e,(uint64_t)imm); }
+}
+static void xalu_rr(EBuf*e,int opc,int d,int s){ xrex(e,(s>>3)&1,(d>>3)&1); eput(e,(uint8_t)opc); xmodrm(e,3,s,d); }
+static void xalu_rsp(EBuf*e,int opc,int d,int off){ xrex(e,(d>>3)&1,0); eput(e,(uint8_t)opc); xmodrm(e,2,d,4); eput(e,0x24); eimm32(e,off); }
+static void ximul_rr(EBuf*e,int d,int s){ xrex(e,(d>>3)&1,(s>>3)&1); eput(e,0x0F); eput(e,0xAF); xmodrm(e,3,d,s); }
+static void ximul_rsp(EBuf*e,int d,int off){ xrex(e,(d>>3)&1,0); eput(e,0x0F); eput(e,0xAF); xmodrm(e,2,d,4); eput(e,0x24); eimm32(e,off); }
+static void xshx(EBuf*e,int digit,int d){ xrex(e,0,(d>>3)&1); eput(e,0xD3); xmodrm(e,3,digit,d); }
+static void xgrp(EBuf*e,int opc,int digit,int d){ xrex(e,0,(d>>3)&1); eput(e,(uint8_t)opc); xmodrm(e,3,digit,d); }  /* F7/FF /digit */
+static void xtest_rr(EBuf*e,int d){ xrex(e,(d>>3)&1,(d>>3)&1); eput(e,0x85); xmodrm(e,3,d,d); }
+static void xsetcc(EBuf*e,int cc,int d){
+    eput(e,0x0F); eput(e,(uint8_t)(0x90|cc)); eput(e,0xC0);          /* setcc al */
+    if((d>>3)&1){ eput(e,(uint8_t)(0x40|0x4)); }                     /* REX.R for zx dst */
+    eput(e,0x0F); eput(e,0xB6); xmodrm(e,3,d,0);                     /* movzx d, al (32b -> zero-extend) */
+}
+
+/* abstract-operand helpers: x<128 -> home enc; 128+s -> [rsp+32+s*8] */
+static int xenc(int x){ return home_enc[x&7]; }
+static int xsp(int x){ return 32 + (x - 128)*8; }
+static void xloadv(EBuf*e,int denc,int x){ if(x<128) xmov_rr(e,denc,xenc(x)); else xmov_ldrsp(e,denc,xsp(x)); }
+static void xstorev(EBuf*e,int x,int senc){ if(x<128) xmov_rr(e,xenc(x),senc); else xmov_strsp(e,xsp(x),senc); }
+
+enum { RAX=0, RCX=1, RDX=2 };
+
+static int emit_tec_x86(EBuf *code){
+    /* ---- parse header ---- */
+    if(tecn<72 || memcmp(tecd,"TECREG\0\0",8)){ fprintf(stderr,"techbin-reg: bad .tec magic\n"); return 0; }
+    tecp=8;
+    uint64_t ver=tr64(), nvr=tr64(), nrec=tr64(), nlab=tr64(), nhome=tr64(), nspill=tr64(), nglob=tr64(), flg=tr64();
+    if(ver!=1){ fprintf(stderr,"techbin-reg: .tec version %llu unsupported\n",(unsigned long long)ver); return 0; }
+    if(nhome!=14){ fprintf(stderr,"techbin-reg: homes table %llu != 14 (wrong arch table)\n",(unsigned long long)nhome); return 0; }
+    if(!(flg&1)){ fprintf(stderr,"techbin-reg: .tec marked ineligible\n"); return 0; }
+    if(nrec>1000000 || nlab>4096 || nspill>120 || nglob>65536){
+        fprintf(stderr,"techbin-reg: implausible sizes\n"); return 0;
+    }
+    static const uint16_t want_homes[14]={3,10,11,12,13,14,15,0,1,2,6,7,8,9};
+    for(int i=0;i<14;i++){ if(tr16()!=want_homes[i]){ fprintf(stderr,"techbin-reg: homes table mismatch at %d\n",i); return 0; } }
+    tecp += (size_t)nvr;      /* phys map (allocation already baked into records) */
+    tecp += (size_t)nvr;      /* slot map */
+    static int64_t rg_ad[65536];
+    for(uint64_t i=0;i<nglob;i++){ rg_ad[i]=(int64_t)tr64(); uint64_t kd=tr64(); if(kd!=0){ fprintf(stderr,"techbin-reg: non-int global in sym table\n"); return 0; } }
+    nglob_out = nglob;
+    /* ---- records into flat arrays ---- */
+    static uint8_t rop[1000000], rd8[1000000], ra8[1000000], rb8[1000000];
+    static uint32_t raux[1000000];
+    static int64_t rimm[1000000];
+    for(uint64_t i=0;i<nrec;i++){
+        int op=tr8(), d=tr8(), a=tr8(), b=tr8();
+        uint32_t aux=(uint32_t)tr8()|((uint32_t)tr8()<<8)|((uint32_t)tr8()<<16)|((uint32_t)tr8()<<24);
+        int64_t imm=(int64_t)tr64();
+        /* operand validation: 0..6 homes, 255 none, 128+s spill within nspill */
+        int ok=1;
+        int f[3]={d,a,b};
+        for(int k=0;k<3;k++){ int v=f[k]; if(v==255) continue; if(v<128){ if(v>=7) ok=0; } else if(v-128>=(int)nspill) ok=0; }
+        if(!ok){ fprintf(stderr,"techbin-reg: bad operand on record %llu\n",(unsigned long long)i); return 0; }
+        if(op>38){ fprintf(stderr,"techbin-reg: bad op %d on record %llu\n",op,(unsigned long long)i); return 0; }
+        if((op==32||op==33||op==34||op==35) && aux>=nlab){ fprintf(stderr,"techbin-reg: bad label %u on record %llu\n",aux,(unsigned long long)i); return 0; }
+        rop[i]=(uint8_t)op; rd8[i]=(uint8_t)d; ra8[i]=(uint8_t)a; rb8[i]=(uint8_t)b;
+        raux[i]=aux; rimm[i]=imm;
+    }
+    /* ---- frames ---- */
+    int FR = 32 + (int)nspill*8 + 6144;
+    /* label anchors + fixups */
+    static size_t laboff[4096];
+    static size_t fixpos[65536]; static int fixlab[65536]; static int nfix2=0;
+    nfix2=0;
+    /* ---- prologue ---- */
+    eput(code,0x55);                                   /* push rbp */
+    eput(code,0x48); eput(code,0x89); eput(code,0xE5); /* mov rbp,rsp */
+    eput(code,0x53);                                   /* push rbx */
+    eput(code,0x41); eput(code,0x54);                  /* push r12 */
+    eput(code,0x41); eput(code,0x55);                  /* push r13 */
+    eput(code,0x41); eput(code,0x56);                  /* push r14 */
+    eput(code,0x41); eput(code,0x57);                  /* push r15 */
+    eput(code,0x48); eput(code,0x81); eput(code,0xEC); eimm32(code,FR);        /* sub rsp,FR */
+    eput(code,0x48); eput(code,0x89); eput(code,0x74); eput(code,0x24); eput(code,0x00);   /* mov [rsp+0],rsi (out) */
+    eput(code,0x48); eput(code,0x89); eput(code,0x54); eput(code,0x24); eput(code,0x08);   /* mov [rsp+8],rdx (&outn) */
+    eput(code,0x48); eput(code,0x89); eput(code,0x4C); eput(code,0x24); eput(code,0x10);   /* mov [rsp+16],rcx (glob) */
+    eput(code,0x4C); eput(code,0x89); eput(code,0x44); eput(code,0x24); eput(code,0x18);   /* mov [rsp+24],r8 (flags) */
+    eput(code,0x4C); eput(code,0x8D); eput(code,0x8C); eput(code,0x24); eimm32(code,32+(int)nspill*8+6144); /* lea r9,[rsp+...] (loop base) */
+
+    for(uint64_t i=0;i<nrec;i++){
+        int op=rop[i], d=rd8[i], a=ra8[i], b=rb8[i];
+        uint32_t aux=raux[i]; int64_t imm=rimm[i];
+        int DSP = (d<128) ? xenc(d) : RAX;
+        switch(op){
+        case 0: break;                                                          /* NOP */
+        case 1: {                                                               /* LI d,imm */
+            if(d<128) xmov_ri(code,DSP,imm);
+            else { xmov_ri(code,RAX,imm); xmov_strsp(code,xsp(d),RAX); }
+            break; }
+        case 2: {                                                               /* MOV d,a */
+            if(d==a) break;
+            if(d<128){ if(a<128) xmov_rr(code,DSP,xenc(a)); else xmov_ldrsp(code,DSP,xsp(a)); }
+            else { if(a<128) xmov_strsp(code,xsp(d),xenc(a)); else { xmov_ldrsp(code,RAX,xsp(a)); xmov_strsp(code,xsp(d),RAX); } }
+            break; }
+        case 3: case 4: case 5: case 8: case 9: case 10: {                      /* ALU/MUL */
+            int opc = op==3?0x01: op==4?0x29: op==8?0x21: op==9?0x09: 0x31;
+            int ismul = (op==5), comm = (op!=4);
+            if(d==b && !comm && d!=a){
+                /* d = a - b with d==b: compute in rcx */
+                xloadv(code,RCX,a);
+                if(b<128) xalu_rr(code,0x29,RCX,xenc(b)); else xalu_rsp(code,0x29,RCX,xsp(b));
+                xstorev(code,d,RCX);
+                break;
+            }
+            if(d!=a){ xloadv(code,DSP,a); }
+            if(ismul){ if(b<128) ximul_rr(code,DSP,xenc(b)); else ximul_rsp(code,DSP,xsp(b)); }
+            else { if(b<128) xalu_rr(code,opc,DSP,xenc(b)); else xalu_rsp(code,opc,DSP,xsp(b)); }
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 6: case 7: {                                                       /* MOD / IDIV */
+            xloadv(code,RAX,a);
+            xloadv(code,RCX,b);
+            xtest_rr(code,RCX);
+            /* division path: cqo(2) idiv(3) result-move(3 or 0) jmp(2) */
+            int movt = (op==6) ? 3 : ((d<128)?3:0);
+            int zsize = (d<128) ? 7 : 11;
+            eput(code,0x74); eput(code,(uint8_t)(2+3+movt+2));                   /* jz .Z */
+            eput(code,0x48); eput(code,0x99);                                    /* cqo */
+            eput(code,0x48); eput(code,0xF7); eput(code,0xF9);                   /* idiv rcx */
+            if(op==6){ eput(code,0x48); eput(code,0x89); eput(code,0xD0); }      /* MOD: rax = rdx */
+            if(d<128){ if(!(op==7 && DSP==RAX)) xmov_rr(code,DSP,RAX); }
+            else if(movt) xmov_strsp(code,xsp(d),RAX);
+            eput(code,0xEB); eput(code,(uint8_t)zsize);                          /* jmp .end */
+            /* .Z: d = 0 (vm semantics: x%0 == 0, x/0 == 0) */
+            if(d<128){ xmov_ri(code,DSP,0); }
+            else { eput(code,0x48); eput(code,0xC7); eput(code,0x84); eput(code,0x24); eimm32(code,xsp(d)); eimm32(code,0); }
+            break; }
+        case 11: case 12: case 13: case 14: {                                   /* SHL/SHR/SAR/ROTL */
+            int digit = op==11?4: op==12?5: op==13?7: 0;
+            if(d!=a || d>=128) xloadv(code,DSP,a);
+            xloadv(code,RCX,b);
+            xshx(code,digit,DSP);
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 15: case 16: case 17: case 19: {                                   /* NEG/INC/DEC/BNOT */
+            if(d!=a || d>=128) xloadv(code,DSP,a);
+            if(op==15) xgrp(code,0xF7,3,DSP);
+            else if(op==16) xgrp(code,0xFF,0,DSP);
+            else if(op==17) xgrp(code,0xFF,1,DSP);
+            else xgrp(code,0xF7,2,DSP);
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 18: {                                                              /* LNOT */
+            if(d!=a || d>=128) xloadv(code,DSP,a);
+            xtest_rr(code,DSP);
+            xsetcc(code,4,DSP);                                                  /* sete */
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 20: case 21: case 22: case 23: case 24: case 25: {                 /* compares */
+            int cc = op==20?4: op==21?5: op==22?12: op==23?15: op==24?14: 13;    /* e,ne,l,g,le,ge */
+            /* cmp a,b : computes a-b (a must be the modrm.rm side) */
+            if(a<128){ if(b<128) xalu_rr(code,0x39,xenc(a),xenc(b)); else xalu_rsp(code,0x39,xenc(a),xsp(b)); }
+            else { xloadv(code,RCX,a);
+                   if(b<128) xalu_rr(code,0x39,RCX,xenc(b)); else xalu_rsp(code,0x39,RCX,xsp(b)); }
+            xsetcc(code,cc,DSP);
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 26: case 27: {                                                     /* LAND / LOR */
+            xloadv(code,RAX,a); xtest_rr(code,RAX);
+            eput(code,0x0F); eput(code,0x95); eput(code,0xC0);                   /* setne al */
+            xloadv(code,RCX,b); xtest_rr(code,RCX);
+            eput(code,0x0F); eput(code,0x95); eput(code,0xC1);                   /* setne cl */
+            eput(code,(uint8_t)(op==26?0x20:0x08)); eput(code,0xC8);             /* and/or al,cl */
+            if((DSP>>3)&1) eput(code,0x44);                                      /* REX.R (hi dst!) */
+            eput(code,0x0F); eput(code,0xB6); xmodrm(code,3,DSP,0);              /* movzx DSP, al */
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 28: {                                                              /* GVL d,aux */
+            xmov_ldrsp(code,RCX,16);
+            /* mov DSP,[rcx+aux*8] */
+            xrex(code,(DSP>>3)&1,0); eput(code,0x8B); xmodrm(code,2,DSP,1); eimm32(code,(int32_t)aux*8);
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 29: {                                                              /* GVS aux,a */
+            xmov_ldrsp(code,RCX,16);
+            xloadv(code,RAX,a);
+            eput(code,0x48); eput(code,0x89); xmodrm(code,2,0,1); eimm32(code,(int32_t)aux*8); /* mov [rcx+aux*8],rax */
+            break; }
+        case 30: {                                                              /* ILOAD d,aux */
+            xrex(code,(DSP>>3)&1,1); eput(code,0x8B); xmodrm(code,2,DSP,1); eimm32(code,(int32_t)aux*16+8);
+            if(d>=128) xmov_strsp(code,xsp(d),RAX);
+            break; }
+        case 31: {                                                              /* LOOPINIT a */
+            eput(code,0x49); eput(code,0x83); eput(code,0xE9); eput(code,0x10);  /* sub r9,16 */
+            if(a<128){ xrex(code,(xenc(a)>>3)&1,1); eput(code,0x89); xmodrm(code,0,xenc(a),1); }
+            else { xmov_ldrsp(code,RAX,xsp(a)); eput(code,0x49); eput(code,0x89); eput(code,0x01); /* mov [r9],rax */ }
+            eput(code,0x49); eput(code,0xC7); eput(code,0x41); eput(code,0x08); eimm32(code,0); /* mov qword[r9+8],0 */
+            break; }
+        case 32: {                                                              /* LOOP aux=label */
+            eput(code,0x49); eput(code,0xFF); eput(code,0x09);                   /* dec qword[r9] */
+            eput(code,0x49); eput(code,0xFF); eput(code,0x41); eput(code,0x08);  /* inc qword[r9+8] */
+            eput(code,0x49); eput(code,0x83); eput(code,0x39); eput(code,0x00);  /* cmp qword[r9],0 */
+            eput(code,0x0F); eput(code,0x8F); fixpos[nfix2]=code->n; fixlab[nfix2]=(int)aux; nfix2++; eimm32(code,0); /* jg */
+            eput(code,0x49); eput(code,0x83); eput(code,0xC1); eput(code,0x10);  /* add r9,16 */
+            break; }
+        case 33: { eput(code,0xE9); fixpos[nfix2]=code->n; fixlab[nfix2]=(int)aux; nfix2++; eimm32(code,0); break; } /* JMP */
+        case 34: case 35: {                                                     /* JZ / JNZ */
+            if(a<128) xtest_rr(code,xenc(a));
+            else { xmov_ldrsp(code,RAX,xsp(a)); xtest_rr(code,RAX); }
+            eput(code,0x0F); eput(code,(uint8_t)(op==34?0x84:0x85));
+            fixpos[nfix2]=code->n; fixlab[nfix2]=(int)aux; nfix2++; eimm32(code,0);
+            break; }
+        case 36: {                                                              /* OUT a (int) */
+            xmov_ldrsp(code,RDX,8);                                              /* rdx = &outn */
+            eput(code,0x48); eput(code,0x8B); eput(code,0x02);                   /* mov rax,[rdx] */
+            xmov_ldrsp(code,6,0);                                                /* rsi = out */
+            if(a<128){ xrex(code,(xenc(a)>>3)&1,0); eput(code,0x89); xmodrm(code,0,xenc(a),4); eput(code,0xC6); }
+            else { xmov_ldrsp(code,RCX,xsp(a)); eput(code,0x48); eput(code,0x89); eput(code,0x0C); eput(code,0xC6); }
+            eput(code,0x48); eput(code,0xFF); eput(code,0x02);                   /* inc qword [rdx] */
+            break; }
+        case 37: laboff[aux]=code->n; break;                                    /* LABEL anchor */
+        case 38: {                                                              /* HALT: epilogue */
+            eput(code,0x48); eput(code,0x8D); eput(code,0x65); eput(code,0xD8);  /* lea rsp,[rbp-40] */
+            eput(code,0x41); eput(code,0x5F);                                    /* pop r15 */
+            eput(code,0x41); eput(code,0x5E); eput(code,0x5D);                   /* pop r14, r13 */
+            eput(code,0x41); eput(code,0x5C);                                    /* pop r12 */
+            eput(code,0x5B); eput(code,0x5D); eput(code,0xC3);                   /* pop rbx, rbp, ret */
+            break; }
+        default: fprintf(stderr,"techbin-reg: record %llu op %d unsupported\n",(unsigned long long)i,op); return 0;
+        }
+    }
+    /* trailing safety epilogue (unreachable when HALT exists) */
+    eput(code,0x48); eput(code,0x8D); eput(code,0x65); eput(code,0xD8);
+    eput(code,0x41); eput(code,0x5F); eput(code,0x41); eput(code,0x5E); eput(code,0x41); eput(code,0x5D);
+    eput(code,0x41); eput(code,0x5C); eput(code,0x5B); eput(code,0x5D); eput(code,0xC3);
+    /* patch label fixups */
+    for(int k=0;k<nfix2;k++){
+        int64_t rel = (int64_t)laboff[fixlab[k]] - (int64_t)(fixpos[k]+4);
+        int32_t r32=(int32_t)rel;
+        for(int j=0;j<4;j++) code->b[fixpos[k]+j]=(uint8_t)((uint32_t)r32>>(8*j));
+    }
+    return 1;
+}
+
 int main(int argc, char **argv){
-    if(argc<3){ fprintf(stderr,"usage: techbin <in.tbc> <out.techbin> | techbin-run <out.techbin> | techbin-cross <arch 2|3> <in.tbc> <out.techbin>\n"); return 2; }
+    if(argc<3){ fprintf(stderr,"usage: techbin <in.tbc> <out.techbin> | techbin-run <out.techbin> | techbin-cross <arch 2|3> <in.tbc> <out.techbin> | techbin-reg <in.tec> <out.techbin>\n"); return 2; }
+    if(strcmp(argv[1],"techbin-reg")==0){
+        /* L2 path: .tec register IR (from mcp/regalloc.tech) -> native v2 */
+        if(argc<4){ fprintf(stderr,"techbin-reg: need <in.tec> <out.techbin>\n"); return 2; }
+        FILE *lf=fopen(argv[2],"rb"); if(!lf){ fprintf(stderr,"techbin-reg: cannot open %s\n",argv[2]); return 1; }
+        fseek(lf,0,SEEK_END); tecn=ftell(lf); fseek(lf,0,SEEK_SET);
+        tecd=malloc((size_t)tecn); if(fread(tecd,1,(size_t)tecn,lf)!=(size_t)tecn){ fclose(lf); return 1; }
+        fclose(lf);
+        EBuf code={0};
+        if(!emit_tec_x86(&code)){ fprintf(stderr,"techbin-reg: rejected\n"); return 1; }
+        FILE *f=fopen(argv[3],"wb"); if(!f){ fprintf(stderr,"techbin-reg: cannot write %s\n",argv[3]); return 1; }
+        fwrite("TECHBIN\0",1,8,f);
+        uint8_t hdr[24]={0};
+        hdr[8]=2; hdr[9]=0;
+        hdr[10]=1; hdr[11]=0;
+        hdr[16]=3; hdr[17]=0;
+        fwrite(hdr,1,24,f);
+        uint64_t z=0;
+        fwrite(&z,8,1,f);
+        fwrite(&z,8,1,f);
+        uint64_t nc=code.n+8+(uint64_t)nglob_out*16+8;
+        fwrite(&nc,8,1,f);
+        fwrite(&nglob_out,8,1,f);
+        for(int64_t i=0;i<nglob_out;i++){ int64_t kd=0, sz=0; fwrite(&kd,8,1,f); fwrite(&sz,8,1,f); }
+        int64_t nstr=0; fwrite(&nstr,8,1,f);
+        fwrite(code.b,1,code.n,f);
+        fclose(f);
+        fprintf(stderr,"techbin-reg: %s -> %s (%zu bytes of native code, %lld syms)\n", argv[2], argv[3], code.n, (long long)nglob_out);
+        return 0;
+    }
     if(strcmp(argv[1],"techbin-cross")==0){
         if(argc<5){ fprintf(stderr,"techbin-cross: need <arch> <in.tbc> <out.techbin>\n"); return 2; }
         int arch = atoi(argv[2]);

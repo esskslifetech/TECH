@@ -1,0 +1,429 @@
+# tests/regalloc_sim.tech — reference interpreter for .tec register IR (L2).
+#
+# Usage: regalloc_sim <in.tec> <count-out-file>
+#
+# Executes a .tec produced by mcp/regalloc.tech EXACTLY as the C vm would
+# execute the source .tbc (int scalars, trunc idiv/mod, x86-masked shifts,
+# vm loop-cell semantics), printing each OUT record on its own line (same
+# text the vm produces).  The .tec -> sim vs .tbc -> vm pair is the L2
+# semantic certificate.  It also counts executed records (NOP/LABEL/HALT
+# excluded) and appends that count to the count file — this is the
+# authoritative "dynamic instructions after 2.3 elimination" number
+# compared against the vm profiler's dynamic .tbc count in the test gate.
+#
+# Phys operands 0..6 = register banks; 128+s = spill slot s; 255 = absent.
+
+DECL tf : buf<> = load(arg(0))
+DECL tp : int<64> = 0
+
+FUNC t8() : int<64> {
+    DECL v : int<64> = tf[tp]
+    tp = tp + 1
+    RETURN v
+}
+FUNC t64() : int<64> {
+    DECL v : int<64> = 0
+    DECL i : int<64> = 0
+    WHILE i < 8 {
+        v = v | (t8() << (i * 8))
+        i = i + 1
+    }
+    RETURN v
+}
+FUNC t16() : int<64> {
+    DECL v : int<64> = t8()
+    RETURN v | (t8() << 8)
+}
+
+DECL nvr : int<64> = 0
+DECL nrec : int<64> = 0
+DECL nlab : int<64> = 0
+DECL nhome : int<64> = 0
+DECL nspill : int<64> = 0
+DECL nglob : int<64> = 0
+DECL flg : int<64> = 0
+
+DECL rc_op : set<int<64>> = null
+DECL rc_d : set<int<64>> = null
+DECL rc_a : set<int<64>> = null
+DECL rc_b : set<int<64>> = null
+DECL rc_aux : set<int<64>> = null
+DECL rc_imm : set<int<64>> = null
+
+DECL lab_rec : set<int<64>> = null     # label id -> record index
+DECL G : set<int<64>> = null           # glob values by dense sym index
+
+DECL R : set<int<64>> = null           # registers 0..6
+DECL S : set<int<64>> = null           # spill slots
+
+DECL lc_stk : set<int<64>> = null      # loop cells: 2*i count, 2*i+1 index
+DECL lsp : int<64> = 0
+
+DECL outn : int<64> = 0
+DECL nexec : int<64> = 0
+
+FUNC rd(x : int<64>) : int<64> {
+    IF x >= 128 {
+        RETURN set_load(S, x - 128)
+    }
+    RETURN set_load(R, x)
+}
+FUNC wr(x : int<64>, v : int<64>) {
+    IF x >= 128 {
+        set_store(S, x - 128, v)
+    }
+    ELSE {
+        set_store(R, x, v)
+    }
+}
+FUNC bad() {
+    YIELD "sim: bad operand"
+    YIELD 0 - 1
+}
+
+FUNC run() {
+    DECL pc : int<64> = 0
+    DECL cont : int<64> = 1
+    WHILE cont == 1 {
+        DECL op : int<64> = set_load(rc_op, pc)
+        DECL d : int<64> = set_load(rc_d, pc)
+        DECL a : int<64> = set_load(rc_a, pc)
+        DECL b : int<64> = set_load(rc_b, pc)
+        DECL aux : int<64> = set_load(rc_aux, pc)
+        DECL imm : int<64> = set_load(rc_imm, pc)
+        IF op == 0 || op == 37 {
+            pc = pc + 1
+        }
+        ELSE {
+            nexec = nexec + 1
+            IF op == 38 {
+                cont = 0
+                nexec = nexec - 1
+            }
+            ELSE IF op == 1 {
+                wr(d, imm)
+                pc = pc + 1
+            }
+            ELSE IF op == 2 {
+                wr(d, rd(a))
+                pc = pc + 1
+            }
+            ELSE IF op == 3 {
+                wr(d, rd(a) + rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 4 {
+                wr(d, rd(a) - rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 5 {
+                wr(d, rd(a) * rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 6 {
+                DECL bv : int<64> = rd(b)
+                IF bv == 0 {
+                    wr(d, 0)
+                }
+                ELSE {
+                    wr(d, rd(a) % bv)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 7 {
+                DECL bv2 : int<64> = rd(b)
+                IF bv2 == 0 {
+                    wr(d, 0)
+                }
+                ELSE {
+                    wr(d, rd(a) //// bv2)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 8 {
+                wr(d, rd(a) & rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 9 {
+                wr(d, rd(a) | rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 10 {
+                wr(d, rd(a) ^ rd(b))
+                pc = pc + 1
+            }
+            ELSE IF op == 11 {
+                wr(d, rd(a) << (rd(b) & 63))
+                pc = pc + 1
+            }
+            ELSE IF op == 12 {
+                wr(d, rd(a) >>> (rd(b) & 63))
+                pc = pc + 1
+            }
+            ELSE IF op == 13 {
+                wr(d, rd(a) >> (rd(b) & 63))
+                pc = pc + 1
+            }
+            ELSE IF op == 14 {
+                DECL sh : int<64> = rd(b) & 63
+                DECL u : int<64> = rd(a)
+                IF sh == 0 {
+                    wr(d, u)
+                }
+                ELSE {
+                    wr(d, (u << sh) | (u >>> (64 - sh)))
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 15 {
+                wr(d, 0 - rd(a))
+                pc = pc + 1
+            }
+            ELSE IF op == 16 {
+                wr(d, rd(a) + 1)
+                pc = pc + 1
+            }
+            ELSE IF op == 17 {
+                wr(d, rd(a) - 1)
+                pc = pc + 1
+            }
+            ELSE IF op == 18 {
+                IF rd(a) == 0 {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 19 {
+                wr(d, rd(a) ^ (0 - 1))
+                pc = pc + 1
+            }
+            ELSE IF op == 20 {
+                IF rd(a) == rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 21 {
+                IF rd(a) != rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 22 {
+                IF rd(a) < rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 23 {
+                IF rd(a) > rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 24 {
+                IF rd(a) <= rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 25 {
+                IF rd(a) >= rd(b) {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 26 {
+                DECL x1 : int<64> = rd(a)
+                DECL y1 : int<64> = rd(b)
+                IF x1 != 0 && y1 != 0 {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 27 {
+                DECL x2 : int<64> = rd(a)
+                DECL y2 : int<64> = rd(b)
+                IF x2 != 0 || y2 != 0 {
+                    wr(d, 1)
+                }
+                ELSE {
+                    wr(d, 0)
+                }
+                pc = pc + 1
+            }
+            ELSE IF op == 28 {
+                wr(d, set_load(G, aux))
+                pc = pc + 1
+            }
+            ELSE IF op == 29 {
+                set_store(G, aux, rd(a))
+                pc = pc + 1
+            }
+            ELSE IF op == 30 {
+                wr(d, set_load(lc_stk, (lsp - 1 - aux) * 2 + 1))
+                pc = pc + 1
+            }
+            ELSE IF op == 31 {
+                set_store(lc_stk, lsp * 2, rd(a))
+                set_store(lc_stk, lsp * 2 + 1, 0)
+                lsp = lsp + 1
+                pc = pc + 1
+            }
+            ELSE IF op == 32 {
+                set_store(lc_stk, (lsp - 1) * 2, set_load(lc_stk, (lsp - 1) * 2) - 1)
+                set_store(lc_stk, (lsp - 1) * 2 + 1, set_load(lc_stk, (lsp - 1) * 2 + 1) + 1)
+                IF set_load(lc_stk, (lsp - 1) * 2) > 0 {
+                    pc = set_load(lab_rec, aux)
+                }
+                ELSE {
+                    lsp = lsp - 1
+                    pc = pc + 1
+                }
+            }
+            ELSE IF op == 33 {
+                pc = set_load(lab_rec, aux)
+            }
+            ELSE IF op == 34 {
+                IF rd(a) == 0 {
+                    pc = set_load(lab_rec, aux)
+                }
+                ELSE {
+                    pc = pc + 1
+                }
+            }
+            ELSE IF op == 35 {
+                IF rd(a) != 0 {
+                    pc = set_load(lab_rec, aux)
+                }
+                ELSE {
+                    pc = pc + 1
+                }
+            }
+            ELSE IF op == 36 {
+                YIELD rd(a)
+                outn = outn + 1
+                pc = pc + 1
+            }
+            ELSE {
+                YIELD "sim: bad op"
+                YIELD op
+                cont = 0
+            }
+        }
+    }
+}
+
+IF tf == null {
+    YIELD "sim: cannot read"
+}
+ELSE {
+    # header
+    DECL okm : int<64> = 1
+    IF t8() != 84 { okm = 0 }
+    IF t8() != 69 { okm = 0 }
+    IF t8() != 67 { okm = 0 }
+    IF t8() != 82 { okm = 0 }
+    IF t8() != 69 { okm = 0 }
+    IF t8() != 71 { okm = 0 }
+    IF t8() != 0 { okm = 0 }
+    IF t8() != 0 { okm = 0 }
+    DECL ver : int<64> = t64()
+    IF ver != 1 { okm = 0 }
+    IF okm == 0 {
+        YIELD "sim: bad .tec header"
+    }
+    ELSE {
+        nvr = t64()
+        nrec = t64()
+        nlab = t64()
+        nhome = t64()
+        nspill = t64()
+        nglob = t64()
+        flg = t64()
+        DECL h : int<64> = 0
+        WHILE h < nhome {
+            DECL hv : int<64> = t16()
+            h = h + 1
+        }
+        h = 0
+        WHILE h < nvr {
+            DECL pv : int<64> = t8()
+            h = h + 1
+        }
+        h = 0
+        WHILE h < nvr {
+            DECL sv : int<64> = t8()
+            h = h + 1
+        }
+        h = 0
+        WHILE h < nglob {
+            DECL ad : int<64> = t64()
+            DECL kd : int<64> = t64()
+            set_store(G, h, 0)
+            h = h + 1
+        }
+        h = 0
+        WHILE h < nrec {
+            set_store(rc_op, h, t8())
+            set_store(rc_d, h, t8())
+            set_store(rc_a, h, t8())
+            set_store(rc_b, h, t8())
+            DECL aux : int<64> = t8()
+            aux = aux | (t8() << 8)
+            aux = aux | (t8() << 16)
+            aux = aux | (t8() << 24)
+            set_store(rc_aux, h, aux)
+            set_store(rc_imm, h, t64())
+            IF set_load(rc_op, h) == 37 {
+                set_store(lab_rec, set_load(rc_aux, h), h)
+            }
+            h = h + 1
+        }
+        run()
+        # append the executed-record count to the count file (digit bytes)
+        DECL cb : buf<> = strbuf("")
+        DECL n : int<64> = nexec
+        DECL digs : set<int<64>> = null
+        DECL nd : int<64> = 0
+        IF n == 0 {
+            set_store(digs, 0, 48)
+            nd = 1
+        }
+        WHILE n > 0 {
+            set_store(digs, nd, 48 + (n % 10))
+            nd = nd + 1
+            n = n //// 10
+        }
+        WHILE nd > 0 {
+            nd = nd - 1
+            cb[len(cb)] = set_load(digs, nd)
+        }
+        cb[len(cb)] = 10
+        save(arg(1), cb)
+    }
+}
