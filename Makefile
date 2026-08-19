@@ -28,13 +28,15 @@ VM = bootstrap/stage0/vm
         test-engines test-substrate test-cross-domain test-intent \
         test-certificates test-interval test-neuro test-edge \
         test-frontier test-dist3 test-unvm \
-        test-fuse test-hoist test-vqe test-bv test-qaoa-ring
+        test-fuse test-hoist test-vqe test-bv test-qaoa-ring \
+        op-profile bench-interp bench-native bench-tiered bench-all \
+        test-jit-builtin test-regalloc
 
 all: build
 
 build:
 	$(CC) -O2 -o bootstrap/stage0/stage0 bootstrap/stage0/compiler.c
-	$(CC) -O2 -pthread -o bootstrap/stage0/vm bootstrap/stage0/vm.c -lm
+	$(CC) -O3 -pthread -o bootstrap/stage0/vm bootstrap/stage0/vm.c -lm
 	$(CC) -O2 -o bootstrap/stage0/techbin bootstrap/stage0/jit.c
 
 test: build
@@ -49,6 +51,31 @@ bootstrap: test
 native: build
 	./techc native examples/bench_int.tech -o build/bench_int.techbin
 	./techc runbin build/bench_int.techbin
+
+# ============ Code Generation Optimization Plan (L0-L4) ============
+# L0 gate: profile-driven superinstructions + computed-goto dispatch in
+# vm.c.  op-profile reproduces the measurement the fused-op set was
+# chosen from; bench-interp times the interpreter before/after style.
+op-profile: build
+	$(CC) -O2 -DTECH_PROFILE -pthread -o build/vm_prof bootstrap/stage0/vm.c -lm
+	@for t in bench_int fbench matmul parallel_matmul; do \
+	  ./techc compile examples/$$t.tech -o build/$$t.tbc >/dev/null; \
+	done
+	@rm -f build/prof_raw.txt
+	@for t in bench_int fbench matmul parallel_matmul; do \
+	  ./build/vm_prof build/$$t.tbc >/dev/null 2>>build/prof_raw.txt; \
+	done
+	@echo "== top dynamic ops =="
+	@awk '$$1=="OP"{c[$$2]+=$$3} END{for(k in c) print c[k], k}' build/prof_raw.txt | sort -rn | head -12
+	@echo "== top dynamic pairs (leader member) =="
+	@awk '$$1=="PAIR"{c[$$2" "$$3]+=$$4} END{for(k in c) print c[k], k}' build/prof_raw.txt | sort -rn | head -15
+
+bench-interp: build
+	@./techc compile examples/bench_int.tech -o build/bench_int.tbc >/dev/null
+	@./techc compile examples/fbench.tech -o build/fbench.tbc >/dev/null
+	@echo "== interpreter wall-clock (vm -O3, computed-goto + fused ops) =="
+	@bash -c 'time $(VM) build/bench_int.tbc' 2>&1 | sed 's/^/bench_int:  /'
+	@bash -c 'time $(VM) build/fbench.tbc' 2>&1 | sed 's/^/fbench:    /'
 
 # ---------------- evolution-plan verification battery ----------------
 # Each target compiles with the self-hosted compiler and checks the

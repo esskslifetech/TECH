@@ -196,6 +196,7 @@ static char **fn_names;   /* S2: function names for fn_id/interrupt_register (fw
 
 /* code */
 static int *co_op, *co_a, *co_b; static int ninstr;
+static void **co_th;   /* L0: direct-threaded targets (built lazily in run) */
 
 /* program args */
 static char **pargv; static int pargc;
@@ -276,6 +277,8 @@ static int starts_with(const uint8_t *t, size_t tl, const char *w) {
     size_t l = strlen(w);
     return tl >= l && memcmp(t, w, l) == 0;
 }
+
+static void fuse_code(void);   /* L0 (defined below, after VMState helpers) */
 
 static void decode_tbc(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -409,7 +412,170 @@ sections:
         }
         co_op[i] = op; co_a[i] = a1; co_b[i] = a2;
     }
+
+    fuse_code();   /* L0: superinstruction pass (in-memory only; file format
+                      unchanged).  Compiled out under -DTECH_NOFUSE. */
 }
+
+static V arith(int op, V a, V b);   /* fwd: defined in the helpers section */
+
+/* ------------------------------------------------------------------ */
+/* L0 interpreter fast path (Code Generation Optimization Plan)       */
+/* ------------------------------------------------------------------ */
+/* Three cooperating pieces, all load-time / dispatch-time only:
+ *
+ *  1) Computed-goto direct threading (GNU C): a per-instruction target
+ *     table co_th[i] = &&label_of(co_op[i]), built once on first entry
+ *     (the main thread always enters run() before any THREAD body can
+ *     be spawned, so the lazy build is race-free).  Non-GNU compilers
+ *     build the original switch dispatch (TECH_SWITCH_ONLY forces it).
+ *
+ *  2) Registerized operand stack: inside run() the stack pointer/base/
+ *     capacity live in locals (FPUSH/FPOP).  Helpers that operate on
+ *     VMState (builtins, CALL, patterns, threads, OUT) are bracketed by
+ *     SYNC_SP/LOAD_SP.
+ *
+ *  3) Superinstructions (fused op pairs 73+), fused at load time by
+ *     fuse_code() below.  The fused set is PROFILE-DRIVEN: chosen from
+ *     `make op-profile` data over the repo corpus (see docs/
+ *     OPTIMIZATION.md).  Invariants that keep fusion invisible:
+ *      - the .tbc file format is untouched (fusion is in-memory only);
+ *      - instruction addresses are unchanged (fused op at i performs
+ *        the work of i and i+1, then skips i+1; i+1 is fused only when
+ *        it is NOT a jump target, call/return entry, or thread-body
+ *        boundary, so the skip is unobservable);
+ *      - THREAD scanning (thread_fork_join) still sees ops 61..72
+ *        pristine: fusion leaders/members are whitelisted pure ops, so
+ *        thread boundaries are never absorbed;
+ *      - -DTECH_NOFUSE (or a non-GNU build) disables fusion entirely.
+ */
+#if defined(__GNUC__) && !defined(TECH_SWITCH_ONLY)
+#define HAVE_CGOTO 1
+#else
+#define HAVE_CGOTO 0
+#endif
+
+#if defined(TECH_NOFUSE) || !HAVE_CGOTO
+#define TECH_FUSE 0
+#else
+#define TECH_FUSE 1
+#endif
+
+/* fused superinstruction ids (73+; 0..72 + 240 are the architectural ISA).
+   Member ops that are control-flow (JMP/LOOP inside F_ST2) set S->ip
+   themselves; value members are consumed with an S->ip++ skip. */
+enum {
+    F_PARITH = 73,  /* PUSHI(a);  ARITH[co_b]                 */
+    F_CARITH,       /* CONSTi(a); ARITH[co_b]  (int consts)   */
+    F_GVARITH,      /* GVLOAD(a); ARITH[co_b]                 */
+    F_LDLARITH,     /* LDLOCAL(a);ARITH[co_b]                 */
+    F_ILARITH,      /* ILOAD(a);  ARITH[co_b]                 */
+    F_AA = 79,      /* ARITH[co_b]; ARITH[co_op[i+1]]         */
+    F_CB,           /* CMP[co_b];  JZ/JNZ[co_a=33|34]         */
+    F_AST,          /* ARITH[co_b]; GVSTORE[co_a[i+1]]        */
+    F_GV2,          /* GVLOAD(a); LOAD[co_b]                  */
+    F_ST2,          /* GVSTORE(a); LOAD/JMP/LOOP[co_b]        */
+    F_JZLD,         /* JZ(a);   LOAD[co_b]  (fall-through ld) */
+    F_JNZLD         /* JNZ(a);  LOAD[co_b]                    */
+};
+
+static inline V gv_load(int a) {   /* op 40 semantics */
+    if (sym_kind[a] == 1) return obj_slot[a] ? v_obj(obj_slot[a]) : v_null();
+    return num_slot[a];
+}
+static inline void gv_store(int a, V v) {   /* op 41 semantics */
+    if (sym_kind[a] == 1) obj_slot[a] = v.p;
+    else num_slot[a] = v;
+}
+/* int fast paths for the hot dyadic ops; EXACTLY the arith() outcomes
+   when both operands are ints (see the case-by-case notes in arith). */
+static inline V arith_fast(int op, V a, V b) {
+    if ((a.tag | b.tag) == T_INT) {
+        switch (op) {
+            case 8:  return v_int(a.i + b.i);
+            case 9:  return v_int(a.i - b.i);
+            case 10: return v_int(a.i * b.i);
+            case 12: return b.i ? v_int(a.i % b.i) : v_int(0);
+            case 18: return v_int(a.i & b.i);
+            case 28: return v_int(a.i < b.i);
+            case 29: return v_int(a.i > b.i);
+            case 30: return v_int(a.i <= b.i);
+            case 31: return v_int(a.i >= b.i);
+        }
+    }
+    return arith(op, a, b);
+}
+
+#if TECH_FUSE
+static int fuse_arith_ok(int op) {  /* dyadic members with fast paths */
+    return op == 8 || op == 9 || op == 10 || op == 12 || op == 18 ||
+           op == 28 || op == 29 || op == 30 || op == 31;
+}
+static int fuse_load_ok(int op) {   /* value-producing load members */
+    return op == 40 || op == 54 || op == 59 || op == 240;
+}
+static int fuse_consti(int i) {     /* co_op[i]==0 with an int constant */
+    return co_op[i] == 0 && cp_t[co_a[i]] == 0;
+}
+static void fuse_code(void) {
+    uint8_t *prot = calloc((size_t)ninstr + 1, 1);
+    /* protected entry points: fusion never lets instruction i+1 (the
+       member) be one of these */
+    for (int i = 0; i < ninstr; i++) {
+        int op = co_op[i];
+        if (op == 32 || op == 33 || op == 34 || op == 37 || op == 38 || op == 39) {
+            if (co_a[i] >= 0 && co_a[i] < ninstr) prot[co_a[i]] = 1;
+        } else if (op == 35 || op == 66) {   /* CALL/builtin: i+1 is a return
+                                                address; THREAD: i+1 is a body
+                                                entry */
+            if (i + 1 < ninstr) prot[i + 1] = 1;
+        }
+    }
+    for (int f = 0; f < nfunc; f++)
+        if (fn_cs[f] >= 0 && fn_cs[f] < ninstr) prot[fn_cs[f]] = 1;
+
+    int nfused = 0;
+    for (int i = 0; i + 1 < ninstr; i++) {
+        int l = co_op[i], m = co_op[i + 1], lid = -1;
+        switch (l) {
+            case 240: if (fuse_arith_ok(m)) lid = F_PARITH; break;
+            case 0:   if (cp_t[co_a[i]] == 0 && fuse_arith_ok(m)) lid = F_CARITH; break;
+            case 40:
+                if (fuse_arith_ok(m)) lid = F_GVARITH;
+                else if (fuse_load_ok(m) || fuse_consti(i + 1)) lid = F_GV2;
+                break;
+            case 59: if (fuse_arith_ok(m)) lid = F_LDLARITH; break;
+            case 54: if (fuse_arith_ok(m)) lid = F_ILARITH; break;
+            case 8: case 9: case 10: case 12: case 18:
+                if (m == 41) lid = F_AST;
+                else if (fuse_arith_ok(m)) lid = F_AA;
+                break;
+            case 28: case 29: case 30: case 31:
+                if (m == 41) lid = F_AST;
+                else if (fuse_arith_ok(m)) lid = F_AA;
+                else if (m == 33 || m == 34) lid = F_CB;   /* co_a[i] <- branch kind */
+                break;
+            case 41:
+                if (fuse_load_ok(m) || fuse_consti(i + 1) || m == 32 || m == 37) lid = F_ST2;
+                break;
+            case 33: case 34:
+                if (fuse_load_ok(m) || fuse_consti(i + 1)) lid = (l == 33 ? F_JZLD : F_JNZLD);
+                break;
+        }
+        if (lid < 0 || prot[i + 1]) continue;
+        if (lid == F_CB) co_a[i] = m;    /* cmp has no operand: stash branch */
+        if (lid == F_AA || lid == F_AST || lid == F_CB) co_b[i] = l;   /* stash leader */
+        else co_b[i] = m;                /* stash member kind */
+        co_op[i] = lid;
+        nfused++;
+        i++;                             /* member cannot lead another pair */
+    }
+    free(prot);
+    if (getenv("VMDBG")) fprintf(stderr, "fuse: %d sites fused\n", nfused);
+}
+#else
+static void fuse_code(void) {}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* VM state                                                            */
@@ -1237,13 +1403,376 @@ static void builtin(int bid, VMState *S) {
 /* ------------------------------------------------------------------ */
 static char **output; static int nout, outcap;
 
+/* L0 profiling build (-DTECH_PROFILE): count dynamic op frequencies and
+   dynamic opcode-pair transitions; dumped at exit so superinstructions are
+   chosen from measured data, not guesses.  Compiled out in production. */
+#ifdef TECH_PROFILE
+static uint64_t prof_op[256], prof_pair[256 * 256];
+#endif
+
+#if HAVE_CGOTO
+/* member-load shared by the fused "second op is a load" families;
+   EXACTLY the semantics of ops 40/54/59/240 or an int CONST */
+static inline V fuse_ld(int mop, int mo, VMState *S) {
+    if (mop == 40) return gv_load(mo);
+    if (mop == 54) return v_int(S->nlp > 0 ? S->lp_i[S->nlp - 1 - mo] : 0);
+    if (mop == 59) return S->frames[S->fp][mo];
+    if (mop == 240) return v_int(mo);
+    return v_int(cp_i[mo]);               /* CONST int member (fuse_consti) */
+}
+
 static void run(VMState *S) {
     if (S->tid < 0) S->ip = 0;   /* thread states keep their entry ip */
+    static void *g_lab[256];
+    static int g_ready = 0;
+    if (!g_ready) {
+        for (int i = 0; i < 256; i++) g_lab[i] = &&l_bad;
+        g_lab[0]=&&l_const;
+        g_lab[1]=&&l_drop;  g_lab[6]=&&l_drop;
+        g_lab[2]=&&l_dup;   g_lab[3]=&&l_swap;  g_lab[4]=&&l_rot;
+        g_lab[5]=&&l_over;  g_lab[7]=&&l_nip;
+        g_lab[8]=&&l_add;   g_lab[9]=&&l_sub;   g_lab[10]=&&l_mul;
+        g_lab[12]=&&l_mod;
+        g_lab[28]=&&l_lt;   g_lab[29]=&&l_gt;   g_lab[30]=&&l_le;  g_lab[31]=&&l_ge;
+        g_lab[11]=&&l_arith; g_lab[13]=&&l_arith; g_lab[18]=&&l_arith;
+        g_lab[19]=&&l_arith; g_lab[20]=&&l_arith; g_lab[22]=&&l_arith;
+        g_lab[23]=&&l_arith; g_lab[24]=&&l_arith; g_lab[25]=&&l_arith;
+        g_lab[26]=&&l_arith; g_lab[27]=&&l_arith;
+        g_lab[56]=&&l_arith; g_lab[57]=&&l_arith; g_lab[58]=&&l_arith;
+        g_lab[14]=&&l_unary; g_lab[15]=&&l_unary; g_lab[16]=&&l_unary;
+        g_lab[17]=&&l_unary; g_lab[21]=&&l_unary; g_lab[55]=&&l_unary;
+        g_lab[32]=&&l_jmp;   g_lab[33]=&&l_jz;    g_lab[34]=&&l_jnz;
+        g_lab[35]=&&l_call;  g_lab[36]=&&l_ret;   g_lab[37]=&&l_loop;
+        g_lab[38]=&&l_lbreak; g_lab[39]=&&l_jmp;
+        g_lab[40]=&&l_gvload; g_lab[41]=&&l_gvstore;
+        g_lab[42]=&&l_42;    g_lab[43]=&&l_drop; g_lab[44]=&&l_44;
+        g_lab[45]=&&l_drop;  g_lab[46]=&&l_nop;
+        g_lab[47]=&&l_pattern; g_lab[48]=&&l_defpattern; g_lab[49]=&&l_44;
+        g_lab[50]=&&l_out;   g_lab[51]=&&l_nop;  g_lab[52]=&&l_halt;
+        g_lab[53]=&&l_loopinit; g_lab[54]=&&l_iload;
+        g_lab[59]=&&l_ldlocal; g_lab[60]=&&l_stlocal;
+        g_lab[61]=&&l_atomic_add; g_lab[62]=&&l_atomic_cas; g_lab[63]=&&l_fence;
+        g_lab[64]=&&l_lock;   g_lab[65]=&&l_unlock;  g_lab[66]=&&l_thread;
+        g_lab[67]=&&l_nop;    g_lab[68]=&&l_thread_id;
+        g_lab[69]=&&l_peek;   g_lab[70]=&&l_poke;
+        g_lab[71]=&&l_port_in; g_lab[72]=&&l_port_out;
+        g_lab[240]=&&l_pushi;
+        g_lab[73]=&&l_parith;  g_lab[74]=&&l_carith;  g_lab[75]=&&l_gvarith;
+        g_lab[76]=&&l_ldlarith; g_lab[77]=&&l_ilarith;
+        g_lab[79]=&&l_aa;   g_lab[80]=&&l_cb;   g_lab[81]=&&l_ast;
+        g_lab[82]=&&l_gv2;  g_lab[83]=&&l_st2;  g_lab[84]=&&l_jzld;
+        g_lab[85]=&&l_jnzld;
+        g_ready = 1;
+    }
+    if (!co_th) {
+        /* built once, by the main thread: threads can only be spawned by
+           an already-running interpreter (THREAD op), so the lazy build
+           is race-free */
+        co_th = malloc((size_t)ninstr * sizeof(void *));
+        for (int i = 0; i < ninstr; i++) co_th[i] = g_lab[co_op[i] & 255];
+    }
+    V *stk = S->stk; size_t sp = S->sp, scap = S->scap;
+    int a = 0, b = 0;
+#ifdef TECH_PROFILE
+    int prof_prev = -1;
+#endif
+
+#define FPUSH(v) do { V _v = (v); \
+        if (sp >= scap) { S->sp = sp; push(S, _v); sp = S->sp; stk = S->stk; scap = S->scap; } \
+        else stk[sp++] = _v; } while (0)
+#define FPOP() (stk[--sp])
+#define SYNC_SP() (S->sp = sp)
+#define LOAD_SP() do { sp = S->sp; stk = S->stk; scap = S->scap; } while (0)
+#ifdef TECH_PROFILE
+#define PROF_TICK(o) do { prof_op[(o) & 255]++; \
+        if (prof_prev >= 0) prof_pair[((prof_prev & 255) << 8) | ((o) & 255)]++; \
+        prof_prev = (o); } while (0)
+#else
+#define PROF_TICK(o) ((void)0)
+#endif
+#define NEXT() do { \
+        if (S->halt) goto l_end; \
+        int _ip = S->ip; \
+        if (_ip >= ninstr) { S->halt = 1; goto l_end; } \
+        if (S->tid >= 0 && _ip >= S->end_ip) goto l_end; \
+        a = co_a[_ip]; b = co_b[_ip]; S->ip = _ip + 1; \
+        PROF_TICK(co_op[_ip]); \
+        goto *co_th[_ip]; } while (0)
+
+    NEXT();
+
+l_pushi:  FPUSH(v_int(a)); NEXT();
+l_const:
+    if (cp_t[a] == 1) FPUSH(v_flt(cp_f[a]));
+    else if (cp_t[a] == 2) FPUSH(v_obj(cp_s[a]));
+    else if (cp_t[a] == 3) FPUSH(v_null());
+    else FPUSH(v_int(cp_i[a]));
+    NEXT();
+l_drop:  (void)FPOP(); NEXT();
+l_dup:   FPUSH(stk[sp - 1]); NEXT();
+l_swap:  { V t = stk[sp-1]; stk[sp-1] = stk[sp-2]; stk[sp-2] = t; NEXT(); }
+l_rot:   { V x = stk[sp-3], y = stk[sp-2], z = stk[sp-1];
+           stk[sp-3] = y; stk[sp-2] = z; stk[sp-1] = x; NEXT(); }
+l_over:  FPUSH(stk[sp - 2]); NEXT();
+l_nip:   { stk[sp-2] = stk[sp-1]; sp--; NEXT(); }
+l_add:   { V bv = FPOP(), av = FPOP();
+           if ((av.tag | bv.tag) == T_INT) FPUSH(v_int(av.i + bv.i));
+           else FPUSH(arith(8, av, bv));
+           NEXT(); }
+l_sub:   { V bv = FPOP(), av = FPOP();
+           if ((av.tag | bv.tag) == T_INT) FPUSH(v_int(av.i - bv.i));
+           else FPUSH(arith(9, av, bv));
+           NEXT(); }
+l_mul:   { V bv = FPOP(), av = FPOP();
+           if ((av.tag | bv.tag) == T_INT) FPUSH(v_int(av.i * bv.i));
+           else FPUSH(arith(10, av, bv));
+           NEXT(); }
+l_mod:   { V bv = FPOP(), av = FPOP(); FPUSH(arith_fast(12, av, bv)); NEXT(); }
+l_lt:    { V bv = FPOP(), av = FPOP(); FPUSH(arith_fast(28, av, bv)); NEXT(); }
+l_gt:    { V bv = FPOP(), av = FPOP(); FPUSH(arith_fast(29, av, bv)); NEXT(); }
+l_le:    { V bv = FPOP(), av = FPOP(); FPUSH(arith_fast(30, av, bv)); NEXT(); }
+l_ge:    { V bv = FPOP(), av = FPOP(); FPUSH(arith_fast(31, av, bv)); NEXT(); }
+l_arith: { int op = co_op[S->ip - 1]; V bv = FPOP(), av = FPOP();
+           FPUSH(arith(op, av, bv)); NEXT(); }
+l_unary: { int op = co_op[S->ip - 1]; FPUSH(unary_op(op, FPOP())); NEXT(); }
+l_jmp:   S->ip = a; NEXT();
+l_jz:    { if (FPOP().i == 0) S->ip = a; NEXT(); }
+l_jnz:   { if (FPOP().i != 0) S->ip = a; NEXT(); }
+l_call:
+    SYNC_SP();
+    if (a < 53) builtin(a, S);
+    else {
+        int fid = a - 53;
+        int argc = fn_ac[fid], nloc = fn_nl[fid];
+        int t0 = (int)S->sp - argc;
+        if (S->fp + 1 >= S->fcap) {
+            int nf = S->fcap ? S->fcap * 2 : 64;
+            S->frames = realloc(S->frames, (size_t)nf * sizeof(V *));
+            memset(S->frames + S->fcap, 0, (size_t)(nf - S->fcap) * sizeof(V *));
+            S->fcap = nf;
+        }
+        V *fr = malloc((size_t)(nloc ? nloc : 1) * sizeof(V));
+        for (int i = 0; i < nloc; i++) fr[i] = v_int(0);
+        for (int i = 0; i < argc; i++) fr[i] = S->stk[t0 + i];
+        S->sp = (size_t)t0;
+        cr_push(S, S->ip, S->fp);
+        if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+        S->frames[S->fp + 1] = fr;
+        S->fp++;
+        S->ip = fn_cs[fid];
+    }
+    LOAD_SP();
+    NEXT();
+l_ret:
+    if (S->ncr > 0) {
+        S->ncr--;
+        S->ip = S->cr_ip[S->ncr];
+        S->fp = S->cr_fp[S->ncr];
+        /* free the frame of the function we just returned from
+           (its frame lives at caller_fp + 1) */
+        if (S->frames[S->fp + 1]) { free(S->frames[S->fp + 1]); S->frames[S->fp + 1] = NULL; }
+    }
+    NEXT();
+l_loop:
+    if (S->nlp > 0) {
+        S->lp_c[S->nlp - 1]--;
+        if (S->lp_c[S->nlp - 1] > 0) { S->lp_i[S->nlp - 1]++; S->ip = a; }
+        else S->nlp--;
+    }
+    NEXT();
+l_lbreak: if (S->nlp > 0) S->nlp--; S->ip = a; NEXT();
+l_gvload:  FPUSH(gv_load(a)); NEXT();
+l_gvstore: gv_store(a, FPOP()); NEXT();
+l_42:  (void)FPOP(); FPUSH(v_int(0)); NEXT();
+l_44:  FPUSH(v_int(0)); NEXT();
+l_nop: NEXT();
+l_pattern:
+    SYNC_SP();
+    if (a == 0 && b == 4) {  /* matmul: C += A*B, all N x N int64 */
+        int64_t N = pop(S).i;
+        Obj *BB = S->stk[S->sp - 1].p; S->sp--;
+        Obj *AA = S->stk[S->sp - 1].p; S->sp--;
+        Obj *CC = S->stk[S->sp - 1].p; S->sp--;
+        for (int64_t i = 0; i < N && AA && BB && CC &&
+             AA->kind == K_BUF && BB->kind == K_BUF && CC->kind == K_BUF; i++) {
+            for (int64_t j = 0; j < N; j++) {
+                int64_t acc = 0;
+                for (int64_t k = 0; k < N; k++) {
+                    int64_t av = 0, bv = 0;
+                    if ((i * N + k) * 8 + 8 <= (int64_t)AA->len) memcpy(&av, AA->bytes + (i * N + k) * 8, 8);
+                    if ((k * N + j) * 8 + 8 <= (int64_t)BB->len) memcpy(&bv, BB->bytes + (k * N + j) * 8, 8);
+                    acc += av * bv;
+                }
+                int64_t off = (i * N + j) * 8;
+                obj_set_bytes(CC, (size_t)(off + 8));
+                int64_t old = 0;
+                if (off + 8 <= (int64_t)CC->len) memcpy(&old, CC->bytes + off, 8);
+                int64_t nv = old + acc;
+                memcpy(CC->bytes + off, &nv, 8);
+            }
+        }
+    } else if (a == 1 && b == 7) {  /* conv: out += in * kern */
+        int64_t IW = pop(S).i; int64_t K = pop(S).i;
+        int64_t OW = pop(S).i; int64_t OH = pop(S).i;
+        Obj *KN = S->stk[S->sp - 1].p; S->sp--;
+        Obj *IN = S->stk[S->sp - 1].p; S->sp--;
+        Obj *OUT = S->stk[S->sp - 1].p; S->sp--;
+        if (IN && KN && OUT && IN->kind == K_BUF && KN->kind == K_BUF && OUT->kind == K_BUF) {
+            for (int64_t i = 0; i < OH; i++)
+                for (int64_t j = 0; j < OW; j++) {
+                    int64_t acc = 0;
+                    for (int64_t k = 0; k < K; k++)
+                        for (int64_t l = 0; l < K; l++) {
+                            int64_t iv = 0, kv = 0;
+                            if (((i + k) * IW + (j + l)) * 8 + 8 <= (int64_t)IN->len)
+                                memcpy(&iv, IN->bytes + ((i + k) * IW + (j + l)) * 8, 8);
+                            if ((k * K + l) * 8 + 8 <= (int64_t)KN->len)
+                                memcpy(&kv, KN->bytes + (k * K + l) * 8, 8);
+                            acc += iv * kv;
+                        }
+                    int64_t off = (i * OW + j) * 8;
+                    obj_set_bytes(OUT, (size_t)(off + 8));
+                    int64_t old = 0;
+                    if (off + 8 <= (int64_t)OUT->len) memcpy(&old, OUT->bytes + off, 8);
+                    int64_t nv = old + acc;
+                    memcpy(OUT->bytes + off, &nv, 8);
+                }
+        }
+    } else {
+        for (int i = 0; i < b; i++) pop(S);
+    }
+    LOAD_SP();
+    NEXT();
+l_defpattern: for (int k = 0; k < b; k++) (void)FPOP(); NEXT();
+l_out:
+    SYNC_SP();
+    {
+        V v = pop(S);
+        char buf[4096]; fmt(v, buf, sizeof(buf));
+        if (S->nout >= S->outcap) { S->outcap = S->outcap ? S->outcap * 2 : 16; S->output = realloc(S->output, (size_t)S->outcap * sizeof(char *)); }
+        S->output[S->nout++] = strdup(buf);
+    }
+    LOAD_SP();
+    NEXT();
+l_halt: S->halt = 1; NEXT();
+l_loopinit: { int64_t c = FPOP().i; lp_push(S, (int)c, 0); NEXT(); }
+l_iload:   FPUSH(v_int(S->nlp > 0 ? S->lp_i[S->nlp - 1 - a] : 0)); NEXT();
+l_ldlocal: FPUSH(S->frames[S->fp][a]); NEXT();
+l_stlocal: S->frames[S->fp][a] = FPOP(); NEXT();
+l_atomic_add: {
+    int64_t delta = FPOP().i, addr = FPOP().i;
+    if (addr >= 0 && addr < MAXADDR) {
+        int64_t old = __atomic_fetch_add(&num_slot[addr].i, delta, __ATOMIC_SEQ_CST);
+        FPUSH(v_int(old));
+    } else FPUSH(v_int(0));
+    NEXT(); }
+l_atomic_cas: {
+    int64_t nw = FPOP().i, exp = FPOP().i, addr = FPOP().i;
+    if (addr >= 0 && addr < MAXADDR) {
+        int64_t old = num_slot[addr].i;
+        __atomic_compare_exchange_n(&num_slot[addr].i, &old, nw, 0,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        FPUSH(v_int(old));
+    } else FPUSH(v_int(0));
+    NEXT(); }
+l_fence: __atomic_thread_fence(__ATOMIC_SEQ_CST); NEXT();
+l_lock: {
+    int64_t addr = FPOP().i;
+    if (addr >= 0 && addr < MAXADDR)
+        while (__atomic_exchange_n(&lock_tab[addr], 1, __ATOMIC_ACQUIRE)) {}
+    NEXT(); }
+l_unlock: {
+    int64_t addr = FPOP().i;
+    if (addr >= 0 && addr < MAXADDR)
+        __atomic_store_n(&lock_tab[addr], 0, __ATOMIC_RELEASE);
+    NEXT(); }
+l_thread: SYNC_SP(); thread_fork_join(S); LOAD_SP(); NEXT();
+l_thread_id: FPUSH(v_int(S->tid >= 0 ? S->tid : 0)); NEXT();
+l_peek: {
+    int64_t ad = FPOP().i;
+    if (ad >= 0 && ad <= 65528) {
+        uint64_t v = 0;
+        for (int k = 0; k < 8; k++) v |= (uint64_t)fake_ram[ad + k] << (8 * k);
+        FPUSH(v_int((int64_t)v));
+    } else FPUSH(v_int(0));
+    NEXT(); }
+l_poke: {
+    int64_t v = FPOP().i, ad = FPOP().i;
+    if (ad >= 0 && ad <= 65528)
+        for (int k = 0; k < 8; k++) fake_ram[ad + k] = (uint8_t)((uint64_t)v >> (8 * k));
+    NEXT(); }
+l_port_in:  { int64_t p = FPOP().i; FPUSH(v_int(p >= 0 && p < 256 ? fake_ports[p] : 0)); NEXT(); }
+l_port_out: { int64_t v = FPOP().i, p = FPOP().i; if (p >= 0 && p < 256) fake_ports[p] = (uint8_t)v; NEXT(); }
+
+/* ---- L0 superinstructions (fused pairs; see fuse_code for the encodings) */
+l_parith:   { V lv = v_int(a);        V av = FPOP();
+              FPUSH(arith_fast(b, av, lv)); S->ip++; NEXT(); }
+l_carith:   { V lv = v_int(cp_i[a]);  V av = FPOP();
+              FPUSH(arith_fast(b, av, lv)); S->ip++; NEXT(); }
+l_gvarith:  { V lv = gv_load(a);      V av = FPOP();
+              FPUSH(arith_fast(b, av, lv)); S->ip++; NEXT(); }
+l_ldlarith: { V lv = S->frames[S->fp][a]; V av = FPOP();
+              FPUSH(arith_fast(b, av, lv)); S->ip++; NEXT(); }
+l_ilarith:  { V lv = v_int(S->nlp > 0 ? S->lp_i[S->nlp - 1 - a] : 0); V av = FPOP();
+              FPUSH(arith_fast(b, av, lv)); S->ip++; NEXT(); }
+l_aa:       { V b1 = FPOP(), a1 = FPOP(); V r1 = arith_fast(b, a1, b1);
+              V a2 = FPOP(); V r2 = arith_fast(co_op[S->ip], a2, r1);
+              FPUSH(r2); S->ip++; NEXT(); }
+l_cb:       { V bv = FPOP(), av = FPOP(); int cond = arith_fast(b, av, bv).i != 0;
+              int taken = (a == 33) ? !cond : cond;
+              if (taken) S->ip = co_a[S->ip]; else S->ip++;
+              NEXT(); }
+l_ast:      { V bv = FPOP(), av = FPOP(); V r = arith_fast(b, av, bv);
+              gv_store(co_a[S->ip], r); S->ip++; NEXT(); }
+l_gv2:      { V lv = gv_load(a); V mv = fuse_ld(b, co_a[S->ip], S);
+              FPUSH(lv); FPUSH(mv); S->ip++; NEXT(); }
+l_st2:      gv_store(a, FPOP());
+            if (b == 32) { S->ip = co_a[S->ip]; NEXT(); }
+            if (b == 37) {
+                if (S->nlp > 0) {
+                    S->lp_c[S->nlp - 1]--;
+                    if (S->lp_c[S->nlp - 1] > 0) { S->lp_i[S->nlp - 1]++; S->ip = co_a[S->ip]; }
+                    else { S->nlp--; S->ip++; }
+                } else S->ip++;
+                NEXT();
+            }
+            { V mv = fuse_ld(b, co_a[S->ip], S); S->ip++; FPUSH(mv); NEXT(); }
+l_jzld:     { V cv = FPOP();
+              if (cv.i == 0) { S->ip = a; NEXT(); }
+              V mv = fuse_ld(b, co_a[S->ip], S); S->ip++; FPUSH(mv); NEXT(); }
+l_jnzld:    { V cv = FPOP();
+              if (cv.i != 0) { S->ip = a; NEXT(); }
+              V mv = fuse_ld(b, co_a[S->ip], S); S->ip++; FPUSH(mv); NEXT(); }
+
+l_bad: S->halt = 1; NEXT();
+
+l_end:
+    SYNC_SP();
+#undef FPUSH
+#undef FPOP
+#undef SYNC_SP
+#undef LOAD_SP
+#undef PROF_TICK
+#undef NEXT
+}
+#else
+/* portable switch-dispatch interpreter (reference / non-GNU builds);
+   byte-for-byte identical semantics to the computed-goto path */
+static void run(VMState *S) {
+    if (S->tid < 0) S->ip = 0;   /* thread states keep their entry ip */
+#ifdef TECH_PROFILE
+    int prof_prev = -1;
+#endif
     while (!S->halt) {
         if (S->ip >= ninstr) { S->halt = 1; break; }
         if (S->tid >= 0 && S->ip >= S->end_ip) break;
         int op = co_op[S->ip], a = co_a[S->ip], b = co_b[S->ip];
         S->ip++;
+#ifdef TECH_PROFILE
+        prof_op[op & 255]++;
+        if (prof_prev >= 0) prof_pair[((prof_prev & 255) << 8) | (op & 255)]++;
+        prof_prev = op;
+#endif
         switch (op) {
             case 240: push(S, v_int(a)); break;
             case 0:
@@ -1460,6 +1989,7 @@ static void run(VMState *S) {
         }
     }
 }
+#endif /* HAVE_CGOTO */
 
 int main(int argc, char **argv) {
     int selfpkg = 0;
@@ -1504,6 +2034,14 @@ int main(int argc, char **argv) {
     pargc = argc - 2; if (pargc < 0) pargc = 0;
     pargv = argv + 2;
     run(&S);
+#ifdef TECH_PROFILE
+    {   /* machine-readable dump (summed across runs by tools/bench scripts) */
+        for (int i = 0; i < 256; i++)
+            if (prof_op[i]) fprintf(stderr, "OP %d %llu\n", i, (unsigned long long)prof_op[i]);
+        for (int i = 0; i < 256 * 256; i++)
+            if (prof_pair[i]) fprintf(stderr, "PAIR %d %d %llu\n", i >> 8, i & 255, (unsigned long long)prof_pair[i]);
+    }
+#endif
     for (int i = 0; i < S.nout; i++) printf("%s\n", S.output[i]);
     return 0;
 }
