@@ -37,6 +37,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
+#include <math.h>
 
 /* ---------------- .tbc decoder ---------------- */
 static uint8_t *data; static size_t dlen; static size_t rp;
@@ -156,17 +157,21 @@ static JObj *jobj_of(int64_t h){
     JObj *o=(JObj*)h; return o->magic==JOBJ_MAGIC ? o : NULL;
 }
 
-/* rt table: fn[16] then args[8] (byte offset 128), then runner fields */
+/* rt table: function pointers, argument scratch, then runner fields.
+   Keep the offsets symbolic: the JIT emitter writes this ABI directly. */
+#define RT_FN_COUNT 21
+#define RT_ARG_BASE (RT_FN_COUNT * 8)
+#define RT_STRTAB_OFF (RT_ARG_BASE + 8 * 8)
 typedef struct {
-    int64_t (*fn[16])(void *);   /* offset 0   */
-    int64_t args[8];             /* offset 128 */
-    int64_t *strtab;             /* offset 192: materialized string consts */
-    char **pargv; int pargc;     /* offset 200 */
+    int64_t (*fn[RT_FN_COUNT])(void *); /* offset 0 */
+    int64_t args[8];                    /* offset RT_ARG_BASE */
+    int64_t *strtab;                    /* offset RT_STRTAB_OFF */
+    char **pargv; int pargc;             /* offset RT_STRTAB_OFF + 8 */
 } JRt;
 enum { RT_BUF_LOAD, RT_BUF_STORE, RT_BUF_LOAD_F, RT_BUF_STORE_F,
        RT_BUF_STORE_F_I, RT_BUF_STORE_GROW, RT_ARG, RT_STRBUF,
        RT_STRBUF_F, RT_MKSTR, RT_SLICE, RT_LOAD, RT_SAVE, RT_FNV1A,
-       RT_SYS_MS, RT_SYS_RAND, RT_N };
+       RT_SYS_MS, RT_SYS_RAND, RT_COS, RT_SIN, RT_EXP, RT_LOG, RT_FMOD, RT_N };
 
 static int64_t rt_buf_load(void *Rp){   /* vm builtin 3, exact */
     JRt *R=Rp; JObj *o=jobj_of(R->args[0]); int64_t idx=R->args[1], stride=R->args[2];
@@ -291,6 +296,20 @@ static int64_t rt_sys_ms(void *Rp){      /* vm builtin 32 */
 static int64_t rt_sys_rand(void *Rp){    /* vm builtin 36 */
     (void)Rp; return (int64_t)(rand()&0x7FFFFFFF);
 }
+/* Float math builtins use the same raw IEEE-754 stack representation as
+   the native float path.  These helpers let the x86 JIT run the full
+   visual/audio workload while preserving vm.c's libm semantics. */
+static int64_t rt_math_cos(void *Rp){ return d2bits(cos(bits2d(((JRt*)Rp)->args[0]))); }
+static int64_t rt_math_sin(void *Rp){ return d2bits(sin(bits2d(((JRt*)Rp)->args[0]))); }
+static int64_t rt_math_exp(void *Rp){ return d2bits(exp(bits2d(((JRt*)Rp)->args[0]))); }
+static int64_t rt_math_log(void *Rp){
+    double x = bits2d(((JRt*)Rp)->args[0]);
+    return d2bits(x > 0.0 ? log(x) : -1e300);
+}
+static int64_t rt_math_fmod(void *Rp){
+    JRt *R = Rp;
+    return d2bits(fmod(bits2d(R->args[0]), bits2d(R->args[1])));
+}
 
 /* ---------------- x86-64 emitter ---------------- */
 typedef struct { uint8_t *b; size_t n, cap; } EBuf;
@@ -399,6 +418,12 @@ static void efloat_neg(EBuf *e){
 /* static type stack for value-type tracking (INT/FLT) */
 #define TY_CAP (1<<20)
 static char *ty; static size_t tysp;
+/* Per-frame local type facts.  The original first-slice JIT treated every
+   LDLOCAL as int, which made float locals/parameters silently wrong.  We
+   learn declaration/assignment types from STLOCAL and reuse them at later
+   LDLOCAL sites; parameters default to int (the source can explicitly
+   convert integer parameters to float at the first expression). */
+static char *lty; static int lty_n;
 static void push_ty(char c){ ty[tysp++]=c; }
 static char pop_ty(void){ return ty[--tysp]; }
 static char top_ty(void){ return ty[tysp-1]; }
@@ -475,9 +500,11 @@ static void ecall_rt(EBuf *e, int rtidx, int nargs, int npop, int pushes){
     ert_r10(e);
     for(int j=0;j<nargs;j++){
         epeek_rax(e,(int8_t)(-8*(nargs-j)));
-        eput(e,0x49); eput(e,0x89); eput(e,0x82); eimm32(e,(int32_t)(128+8*j)); /* mov [r10+128+8j],rax */
+        eput(e,0x49); eput(e,0x89); eput(e,0x82); eimm32(e,(int32_t)(RT_ARG_BASE+8*j)); /* mov [r10+args+j],rax */
     }
-    eput(e,0x49); eput(e,0x8B); eput(e,0x42); eput(e,(uint8_t)(8*rtidx));   /* mov rax,[r10+8*rtidx] */
+    /* disp32 is intentional: the extended math helpers live at
+       indices 16..19, whose byte offsets do not fit a signed disp8. */
+    eput(e,0x49); eput(e,0x8B); eput(e,0x82); eimm32(e,8*rtidx);   /* mov rax,[r10+8*rtidx] */
     ecall_tail(e);
     if(npop){ eput(e,0x48); eput(e,0x83); eput(e,0xEB); eput(e,(uint8_t)npop); } /* sub rbx,npop */
     if(pushes) epush_rax(e);
@@ -565,6 +592,12 @@ static void ebufload_fk(EBuf *e, int k){
    ('I' -> int64 that vm first converts to double). */
 static void ebufstore_k(EBuf *e, int k, int is_f, char tv){
     epop_r10(e);                                    /* val (bits) */
+    if(!is_f && tv=='F'){
+        /* vm builtin 4 casts a float value to int64 before storing raw
+           bytes; the JIT stack carries float values as IEEE-754 bits. */
+        eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xC2); /* movq xmm0,r10 */
+        eput(e,0xF2); eput(e,0x4C); eput(e,0x0F); eput(e,0x2C); eput(e,0xD0); /* cvttsd2si r10,xmm0 */
+    }
     if(is_f && tv=='I'){
         eput(e,0x66); eput(e,0x49); eput(e,0x0F); eput(e,0x6E); eput(e,0xC2); /* movq xmm0,r10 */
         eput(e,0xF2); eput(e,0x49); eput(e,0x0F); eput(e,0x2A); eput(e,0xC2); /* cvtsi2sd xmm0,r10 */
@@ -605,12 +638,12 @@ static void ebufstore_k(EBuf *e, int k, int is_f, char tv){
     epatch8(e,jg);
     eput(e,0x41); eput(e,0x5A);                     /* pop r10 (off) */
     eput(e,0x48); eput(e,0x8B); eput(e,0x81); eimm32(e,(int32_t)(nsym*8)); /* mov rax,[rcx+nsym*8] */
-    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,136);   /* mov [rax+136],r10  arg1=off */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,RT_ARG_BASE+8);   /* mov [rax+arg1],r10  off */
     epeek_r10(e,-8);                                /* h */
-    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,128);   /* mov [rax+128],r10  arg0=h */
-    eput(e,0x48); eput(e,0xC7); eput(e,0x80); eimm32(e,144); eimm32(e,k); /* mov qword [rax+144],k */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,RT_ARG_BASE);   /* mov [rax+arg0],r10  h */
+    eput(e,0x48); eput(e,0xC7); eput(e,0x80); eimm32(e,RT_ARG_BASE+16); eimm32(e,k); /* mov qword [rax+arg2],k */
     eput(e,0x4C); eput(e,0x8B); eput(e,0x14); eput(e,0x24);    /* mov r10,[rsp] val */
-    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,152);   /* mov [rax+152],r10  arg3=val */
+    eput(e,0x4C); eput(e,0x89); eput(e,0x90); eimm32(e,RT_ARG_BASE+24);   /* mov [rax+arg3],r10  val */
     eput(e,0x41); eput(e,0x5A);                     /* pop r10 (drop val slot) */
     eput(e,0x49); eput(e,0x89); eput(e,0xC2);       /* mov r10,rax (rt base) */
     eput(e,0x49); eput(e,0x8B); eput(e,0x42); eput(e,(uint8_t)(8*RT_BUF_STORE_GROW)); /* mov rax,[r10+d8] */
@@ -694,9 +727,20 @@ static int emit_builtin_x86(EBuf *code, int bid, int pc){
         int k=jit_stride_const(pc-1);
         if(k==4||k==8) ebufload_fk(code,k); else ecall_rt(code,RT_BUF_LOAD_F,3,3,1);
         push_ty('F'); return 1; }
-    case 4: { pop_ty(); pop_ty(); pop_ty(); pop_ty();
+    case 4: { char tv=top_ty(); pop_ty(); pop_ty(); pop_ty(); pop_ty();
         int k = jit_pure_push(pc-1) ? jit_stride_const(pc-2) : -1;
-        if(k>0) ebufstore_k(code,k,0,'I'); else ecall_rt(code,RT_BUF_STORE,4,4,0);
+        if(k>0) ebufstore_k(code,k,0,tv);
+        else {
+            if(tv=='F'){
+                /* normalize the top value to the int64 representation
+                   expected by the generic vm-accurate buf_store helper. */
+                epop_r10(code);
+                eput(code,0x66); eput(code,0x49); eput(code,0x0F); eput(code,0x6E); eput(code,0xC2);
+                eput(code,0xF2); eput(code,0x4C); eput(code,0x0F); eput(code,0x2C); eput(code,0xD0);
+                epush_r10(code);
+            }
+            ecall_rt(code,RT_BUF_STORE,4,4,0);
+        }
         return 1; }
     case 6: { char tv=top_ty(); pop_ty(); pop_ty(); pop_ty(); pop_ty();
         int k = jit_pure_push(pc-1) ? jit_stride_const(pc-2) : -1;
@@ -723,6 +767,14 @@ static int emit_builtin_x86(EBuf *code, int bid, int pc){
     case 30: pop_ty(); ecall_rt(code,RT_MKSTR,1,1,1); push_ty('I'); return 1;
     case 32: ecall_rt(code,RT_SYS_MS,0,0,1); push_ty('I'); return 1;
     case 36: ecall_rt(code,RT_SYS_RAND,0,0,1); push_ty('I'); return 1;
+    case 34: case 35: case 42: case 43: {
+        if(top_ty()!='F') return 0;
+        int rt = bid==34 ? RT_COS : bid==35 ? RT_SIN : bid==42 ? RT_EXP : RT_LOG;
+        pop_ty();
+        ecall_rt(code,rt,1,1,1);
+        push_ty('F');
+        return 1;
+    }
     }
     return 0;
 }
@@ -771,6 +823,9 @@ static int jit_compile(EBuf *code){
     eput(code,0x4C); eput(code,0x8D); eput(code,0x8C); eput(code,0x24); eimm32(code,6144); /* lea r9,[rsp+6144] */
     eput(code,0x31); eput(code,0xDB);
     ty = malloc(TY_CAP); tysp = 0;
+    lty_n = 512;
+    lty = calloc((size_t)lty_n, 1);
+    memset(lty, 'I', (size_t)lty_n);
     for(int i=0;i<ninstr;i++){
         int op=co_op[i], a=co_a[i];
         /* function entry prologue: only when this instruction is a function body start
@@ -783,6 +838,10 @@ static int jit_compile(EBuf *code){
             int fid=fn_of_instr[i];
             int fr = fn_nl[fid]*8 + 2048;
             tysp = 0;   /* functions are independent frames: reset the type stack */
+            free(lty);
+            lty_n = fn_nl[fid] > 0 ? fn_nl[fid] : 1;
+            lty = calloc((size_t)lty_n, 1);
+            memset(lty, 'I', (size_t)lty_n);
             eput(code,0x55);                                              /* push rbp */
             eput(code,0x48); eput(code,0x89); eput(code,0xE5);            /* mov rbp,rsp */
             eput(code,0x41); eput(code,0x53);                             /* push r11 (locals base) */
@@ -810,7 +869,7 @@ static int jit_compile(EBuf *code){
                 if(cp_t[a]==1){ uint64_t bits; memcpy(&bits,&cp_f[a],8); eput(code,0x48); eput(code,0xB8); er64(code,bits); epush_rax(code); push_ty('F'); break; }
                 if(cp_t[a]==2){ /* L1 string const: runner materializes; load rt->strtab[a] */
                     eput(code,0x48); eput(code,0x8B); eput(code,0x81); eimm32(code,(int32_t)(nsym*8));  /* mov rax,[rcx+nsym*8] */
-                    eput(code,0x48); eput(code,0x8B); eput(code,0x80); eimm32(code,192);              /* mov rax,[rax+192] strtab */
+                    eput(code,0x48); eput(code,0x8B); eput(code,0x80); eimm32(code,RT_STRTAB_OFF);              /* mov rax,[rax+strtab] */
                     eput(code,0x48); eput(code,0x8B); eput(code,0x80); eimm32(code,(int32_t)(a*8));   /* mov rax,[rax+a*8] */
                     epush_rax(code); push_ty('I'); break; }
                 if(cp_t[a]==3){ eput(code,0x31); eput(code,0xC0); epush_rax(code); push_ty('I'); break; }  /* null */
@@ -853,7 +912,17 @@ static int jit_compile(EBuf *code){
                 char tb=top_ty(); pop_ty(); char ta=top_ty(); pop_ty();
                 static const uint8_t o[]={0xF2,0x0F,0x5E,0xC1};
                 efloat_bin(code, ta=='F'?'F':'I', tb=='F'?'F':'I', o,4); push_ty('F'); break; }
-            case 12: pop_ty(); pop_ty(); epop_rax(code); epop_r10(code); eswap_rax_r10(code); eidiv_mod(code,1); epush_rax(code); push_ty('I'); break;  /* MOD */
+            case 12: { /* MOD: vm uses fmod whenever either operand is float. */
+                char tb = top_ty(); pop_ty();
+                char ta = top_ty(); pop_ty();
+                if(ta=='F' && tb=='F') {
+                    ecall_rt(code, RT_FMOD, 2, 2, 1);
+                    push_ty('F');
+                } else {
+                    epop_rax(code); epop_r10(code); eswap_rax_r10(code);
+                    eidiv_mod(code,1); epush_rax(code); push_ty('I');
+                }
+                break; }
             case 56: pop_ty(); pop_ty(); epop_rax(code); epop_r10(code); eswap_rax_r10(code); eidiv_mod(code,0); epush_rax(code); push_ty('I'); break;  /* IDIV */
             case 14: { /* sqrt */
                 char t=top_ty(); pop_ty();
@@ -940,9 +1009,12 @@ static int jit_compile(EBuf *code){
                 eput(code,0x49); eput(code,0xC7); eput(code,0x41); eput(code,0x08);       /* mov qword [r9+8], 0 */
                 eput(code,0x00); eput(code,0x00); eput(code,0x00); eput(code,0x00);
                 break; }
-            case 54: { /* ILOAD depth a: rax = [r9 + a*16 + 8] (index of that loop level) */
-                eput(code,0x4D); eput(code,0x8D); eput(code,0x59); eput(code,(uint8_t)(a*16+8)); /* lea r11,[r9+imm8] */
-                eput(code,0x49); eput(code,0x8B); eput(code,0x03);                        /* mov rax,[r11] */
+            case 54: { /* ILOAD depth a: rax = [r9 + a*16 + 8] (index of that loop level)
+                          BUGFIX: the old sequence went through r11 (lea r11,[r9+d];
+                          mov rax,[r11]) — but r11 is the FUNCTION LOCALS BASE, so any
+                          FLOW inside a FUNC that also uses locals read a clobbered
+                          base afterwards and crashed. Address [r9+disp8] directly. */
+                eput(code,0x49); eput(code,0x8B); eput(code,0x41); eput(code,(uint8_t)(a*16+8)); /* mov rax,[r9+imm8] */
                 epush_rax(code);
                 push_ty('I');
                 break; }
@@ -1024,10 +1096,13 @@ static int jit_compile(EBuf *code){
                 eput(code,0xC3);                                     /* ret */
                 break; }
             case 59: { /* LDLOCAL a: push [r11 + a*8] */
+                char lt = (lty && a >= 0 && a < lty_n && lty[a] == 'F') ? 'F' : 'I';
                 eput(code,0x49); eput(code,0x8B); eput(code,0x83); eimm32(code,(int32_t)(a*8));
-                epush_rax(code); push_ty('I');
+                epush_rax(code); push_ty(lt);
                 break; }
             case 60: { /* STLOCAL a: [r11 + a*8] = pop */
+                char lt = top_ty();
+                if(lty && a >= 0 && a < lty_n) lty[a] = lt;
                 pop_ty();
                 epop_rax(code);
                 eput(code,0x49); eput(code,0x89); eput(code,0x83); eimm32(code,(int32_t)(a*8));
@@ -2139,6 +2214,11 @@ int main(int argc, char **argv){
         R.fn[RT_FNV1A]=(int64_t(*)(void*))rt_fnv1a;
         R.fn[RT_SYS_MS]=(int64_t(*)(void*))rt_sys_ms;
         R.fn[RT_SYS_RAND]=(int64_t(*)(void*))rt_sys_rand;
+        R.fn[RT_COS]=(int64_t(*)(void*))rt_math_cos;
+        R.fn[RT_SIN]=(int64_t(*)(void*))rt_math_sin;
+        R.fn[RT_EXP]=(int64_t(*)(void*))rt_math_exp;
+        R.fn[RT_LOG]=(int64_t(*)(void*))rt_math_log;
+        R.fn[RT_FMOD]=(int64_t(*)(void*))rt_math_fmod;
         R.strtab=strvals;
         R.pargv=argv+3; R.pargc=argc-3; if(R.pargc<0) R.pargc=0;
         if(ver>=2) for(int64_t i=0;i<ng;i++){

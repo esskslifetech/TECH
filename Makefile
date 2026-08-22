@@ -37,7 +37,7 @@ all: build
 build:
 	$(CC) -O2 -o bootstrap/stage0/stage0 bootstrap/stage0/compiler.c
 	$(CC) -O3 -pthread -o bootstrap/stage0/vm bootstrap/stage0/vm.c -lm
-	$(CC) -O2 -o bootstrap/stage0/techbin bootstrap/stage0/jit.c
+	$(CC) -O2 -o bootstrap/stage0/techbin bootstrap/stage0/jit.c -lm
 
 test: build
 	./techc selfcheck
