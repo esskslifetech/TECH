@@ -1,230 +1,181 @@
-# TECH — a language that compresses intent
+# TECH
 
-**Author:** K-S (Kanishk-Soni)  
-**Company:** ESS-KS Life Tech  
-**Repository:** https://github.com/esskslifetech/TECH
+TECH is an experimental, self-hosting programming language and toolchain. TECH
+source files (`.tech`) compile to deterministic bytecode (`.tbc`) and run on the
+TECH virtual machine. An optional native backend produces `.techbin` files.
 
-> **TECH** is a language built around compressed intent: a small source program
-> expands into computation, the compiler recognizes patterns, eliminates dead
-> work, and collapses the result into deterministic bytecode or native output.
+The compiler and VM are written in TECH, bootstrapped by a small C stage0 in
+`bootstrap/stage0/`. This repository is source-first: there is currently no
+system-wide installer or release package.
 
-This repository contains the TECH language, bytecode format, self-hosting
-compiler, VM, JIT experiments, standard library, kernel experiments, UNVM
-research modules, and the new ecosystem tooling scaffold.
+## Requirements
 
-## Current status
+For the normal build and test workflow you need:
 
-TECH is self-hosting above a small stage0 layer:
+- Git
+- Bash or another POSIX-compatible shell
+- GNU Make
+- A C compiler available as `cc` (GCC and Clang are supported)
+- Python 3 for the package command and the Python-backed test helpers
 
-```text
-TECH source
-  -> bootstrap/stage1/compiler.tech      # compiler written in TECH
-  -> .tbc                                # TECH bytecode
-  -> bootstrap/stage1/vm.tech            # VM written in TECH
-  -> output                              # executed by the stage0 machine today
-```
+Linux is the primary development environment. macOS should work for the core
+commands with a suitable compiler and GNU command-line tools. On Windows, use
+WSL or another POSIX-compatible environment.
 
-The current cold-start layer remains in `bootstrap/stage0/`:
+Optional tools:
 
-| component | current role | transition path |
-|---|---|---|
-| `compiler.c` | C seed compiler used to create the first `s1.tbc` | replaced by the golden `.tbc` fixed-point chain |
-| `vm.c` | current host machine that executes `.tbc` and provides host services | replaced by `bootstrap/stage1/runtime.tech` plus `stdlib/syscall.tech` |
-| `jit.c` | current native backend for x86-64, AArch64, and RISC-V 64 | replaced by `bootstrap/stage1/jit.tech` and `emit_*.tech` |
+- `qemu-system-x86_64` for the optional kernel-image/boot experiments
+- AArch64 or RISC-V cross-toolchains and QEMU user emulation for cross-target
+  execution checks
+- `pycryptodome` for the optional cryptography cross-check in the bootstrap
+  verifier
 
-The pure TECH replacement structure now exists, but full deletion of the C layer
-is intentionally gated on syscall lowering and fixed-point verification. See
-`docs/PURITY_STATUS.md`.
+## Installation
 
-## Repository map
-
-| path | purpose |
-|---|---|
-| `bootstrap/stage1/compiler.tech` | self-hosted compiler |
-| `bootstrap/stage1/vm.tech` | TECH VM/interpreter written in TECH |
-| `bootstrap/stage1/runtime.tech` | pure runtime landing zone for replacing `vm.c` |
-| `bootstrap/stage1/jit.tech` | pure JIT coordinator landing zone |
-| `bootstrap/stage1/emit_x86.tech` | x86-64 machine-code emitter seed |
-| `bootstrap/stage1/emit_aarch64.tech` | AArch64 emitter seed |
-| `bootstrap/stage1/emit_riscv.tech` | RISC-V 64 emitter seed |
-| `bootstrap/stage1/build.tech` | `tech build` implementation core |
-| `bootstrap/stage1/install.tech` | package-manager implementation core |
-| `bootstrap/stage1/registry.tech` | package-registry server core |
-| `bootstrap/stage1/debugger.tech` | instrumented debugger/runtime core |
-| `stdlib/` | deterministic TECH standard library modules |
-| `mcp/` | compiler passes: linker, pattern annotator, optimizer, PGO, regalloc |
-| `nlp/` | TECH-Speak natural-language frontend and comment expansion |
-| `kernel/` | modular TECH OS-kernel experiment |
-| `unvm/` | universal VM/research engines and verification modules |
-| `tools/` | formatter, linter, docs, CI, LSP, DAP, editor integrations |
-| `docs/` | language spec, bytecode format, architecture, bootstrap, tutorials |
-| `tests/` | verification, conformance, benchmark, and ecosystem smoke suites |
-
-## Quickstart
+Clone the repository and build the local stage0 tools:
 
 ```bash
-make build          # build stage0 seed/machine/JIT
-make demo           # compile + run examples/hello.tech
-make test           # deterministic bootstrap selfcheck
-make test-all       # original full evolution battery
-make native         # compile bench_int.tech to native x86-64 and run it
-make kernel-test    # boot the modular TECH OS kernel on the model
+git clone https://github.com/esskslifetech/TECH.git
+cd TECH
+
+# The launcher scripts are stored without executable bits in this checkout.
+chmod +x tech techc
+
+make build
 ```
 
-The new `tech` convenience command mirrors the planned ecosystem CLI:
+`make build` compiles the C bootstrap compiler, VM, and native backend into
+`bootstrap/stage0/`. Generated bytecode and intermediate files are written
+under `build/`; the stage0 binaries are local build products.
+
+There is no `make install` target yet. The commands below are intended to be
+run from this checkout. In particular, `./tech install` currently compiles the
+package-manager core; it does not install TECH globally.
+
+## Quick start
+
+Run the example program through the convenience launcher:
 
 ```bash
-./tech build
 ./tech run examples/hello.tech
-./tech test
-./tech fmt
-./tech lint
-./tech doc
-./tech ci
-./tech install
+# "Hello, TECH"
 ```
 
-Direct low-level driver usage remains available:
+Compile and run explicitly when you want to keep the bytecode:
 
 ```bash
 ./techc compile examples/hello.tech -o build/hello.tbc
 ./techc run build/hello.tbc
-./techc native examples/bench_int.tech -o build/bench_int.techbin
-./techc runbin build/bench_int.techbin
-./techc cross examples/bench_int.tech --arch 2 -o build/aarch64.techbin
-./techc package examples/hello.tech -o build/hello.bin
-./techc nl tests/nl_program.txt --run
-./techc link tests/link_demo/main.tech build/linked.tech
-./techc selfcheck
 ```
 
-## Validation targets
+The first command uses the C stage0 compiler to produce the stage1 compiler
+bytecode as needed. Subsequent commands reuse generated files in `build/`.
 
-Original verification remains:
+## Verify the checkout
+
+Run the bootstrap self-check first:
 
 ```bash
 make test
-make test-all
-make test-cross
-make test-jit-builtin
-make test-regalloc
-make test-tier
-make test-unvm
 ```
 
-The ecosystem expansion added these targets:
+It verifies deterministic self-compilation (`s1 == s2 == s3`) and compares the
+TECH compiler with the stage0 compiler on the bootstrap examples. A smaller
+language-focused check is also available:
 
 ```bash
-make test-spec                 # SPEC.md and PEG grammar are present
-make test-conformance          # TECH 1.0 starter conformance suite
-make test-syscall              # syscall facade + runtime smoke
-make test-runtime              # pure runtime landing zone
-make test-pure                 # tracks C-elimination blockers
-make test-bootstrap-pure       # current fixed point plus pure migration gate
-make test-jit-pure             # pure JIT coordinator + emitters
-make test-cross-pure           # architecture emitter paths
-make test-jit-builtin-pure     # pure builtin-call landing zone
-make test-simd-pure            # SIMD path tracked against existing suites
-make test-tools-pure           # ecosystem TECH tools compile
-make test-ecosystem            # combined expansion smoke test
+make test-conformance
 ```
 
-## Language and specification
+The full repository regression suite is:
 
-The normative language specification is now `docs/SPEC.md` with a PEG grammar in
-`docs/grammar.peg`.
+```bash
+make test-all
+```
 
-TECH 1.0 covers the implemented S1 core plus the D2/S1-S5 and UNVM extensions
-that the repository already exercises: declarations, typed buffers, functions,
-`FLOW`, `WHILE`, `IF/ELSE`, `MATCH`, `PARALLEL FLOW`, `ASYNC`/`AWAIT`, `YIELD`,
-`META`, units, filesystem/network/runtime builtins, and bytecode metadata.
+It covers the language, compiler passes, standard-library experiments, kernel
+model, bootstrap equivalence, and UNVM research suites, so it can take
+considerably longer than `make test`. Useful focused targets include:
 
-Legacy details and verified implementation notes remain in `docs/LANGUAGE.md`.
-Bytecode format details remain in `docs/FORMATS.md`.
+```bash
+make test-bootstrap   # bootstrap equivalence and golden bytecode
+make test-cross       # produce AArch64 and RISC-V native artifacts
+make test-unvm        # universal-VM research suites
+make kernel-test      # boot the modeled TECH kernel
+```
 
-## Standard library
+## Command reference
 
-The standard library is pure `.tech` source. Existing modules include math,
-signal processing, matrices, compression, filesystem, patterns, PGO, scheduler,
-mempool, GPU, NUMA, distributed coordination, and NL dictionaries.
-
-The expansion added these module landing zones:
-
-- `stdlib/syscall.tech` — raw syscall facade and constants
-- `stdlib/platform*.tech` — Linux/macOS/Windows abstraction shims
-- `stdlib/string.tech` — string and byte-buffer helpers
-- `stdlib/json.tech` — JSON-lite parser/serializer primitives
-- `stdlib/http.tech` — HTTP request/response helpers
-- `stdlib/crypto.tech` — integrity and crypto facade seeds
-- `stdlib/time.tech` — time facade
-- `stdlib/collections.tech` — stack/queue/map helper seeds
-- `stdlib/random.tech` — deterministic RNG helpers
-- `stdlib/log.tech` — structured logging facade
-- `stdlib/test.tech` — small assertion/test framework
-- `stdlib/regex.tech` — regex-lite matching helpers
-- `stdlib/encoding.tech` — hex/URL/base encoding seeds
-- `stdlib/archive.tech` — TECHPKG/archive helper seeds
-- `stdlib/ffi.tech` — C/Python/Rust ABI bridge facade
-
-See `docs/STDLIB.md` for the detailed reference.
-
-## Ecosystem roadmap now represented in-tree
-
-| phase | in-tree artifacts |
-|---|---|
-| E1 stable spec | `docs/SPEC.md`, `docs/grammar.peg`, `tests/conformance/` |
-| E2 build system | `tech.toml`, `bootstrap/stage1/build.tech`, `./tech build` |
-| E3 package manager | `bootstrap/stage1/install.tech`, `./tech install` |
-| E4 registry | `bootstrap/stage1/registry.tech` |
-| E5 stdlib expansion | new `stdlib/*.tech` modules listed above |
-| E6 documentation | `tools/doc.tech`, tutorials, cookbook, migration guide |
-| E7 IDE/editor support | `tools/lsp.tech`, VS Code, Vim, Emacs, Tree-sitter skeletons |
-| E8 debugger | `bootstrap/stage1/debugger.tech`, `tools/dap.tech` |
-| E9 formatter/linter | `tools/fmt.tech`, `tools/lint.tech`, `tech.fmt.toml` |
-| E10 FFI | `stdlib/ffi.tech`, spec syntax placeholder |
-| E11 CI/CD | `tools/ci.tech`, `tech.toml [ci]` |
-| E12 cross-platform | `stdlib/platform*.tech`, target entries in `tech.toml` |
-
-## Self-hosting invariant
-
-The compiler compiles itself to a fixed point:
+`tech` is the high-level project launcher:
 
 ```text
-stage0 C seed -> s1 -> s2 -> s3
-sha256(s1) == sha256(s2) == sha256(s3)
+./tech build                 Build the stage0 tools
+./tech run [file.tech]       Compile and run a source file
+./tech test                  Run the conformance suite
+./tech fmt                   Compile the formatter core
+./tech lint                  Compile the linter core
+./tech doc                   Compile the documentation core
+./tech ci                    Compile the CI generator core
+./tech install               Compile the package-manager core
+./tech clean                 Remove generated build artifacts
 ```
 
-`./techc selfcheck` verifies:
+`techc` exposes the lower-level toolchain:
 
-1. `s1 == s2 == s3` byte-identical deterministic self-compilation;
-2. the TECH compiler reproduces the C seed output for the bootstrap tests;
-3. the TECH VM runs compiled test programs with expected output.
+```text
+./techc compile <file.tech> [-o out.tbc]
+./techc run <file.tbc> [args...]
+./techc native <file.tech> [-o out.techbin]
+./techc runbin <file.techbin>
+./techc cross <file.tech> --arch 2|3 [-o out.techbin]
+./techc link <main.tech> [-o out.tech]
+./techc nl <file.txt> [-o out.tech] [--run]
+./techc package <file.tech> -o <binary>
+./techc selfcheck
+```
 
-The pure-runtime goal is to move the cold-start boundary from C binaries to a
-verified `.tbc`/TECHPKG golden seed. That work is tracked in
-`docs/PURITY_STATUS.md` and `docs/BOOTSTRAP_EVOLUTION.md`.
+`--arch 2` selects AArch64 and `--arch 3` selects RISC-V 64. Native output is
+host-dependent; the cross command emits an artifact for the selected target but
+does not execute it on the current host.
 
-## Documentation index
+## Repository layout
 
-- `docs/SPEC.md` — TECH 1.0 normative specification
-- `docs/grammar.peg` — grammar seed for formatter, linter, LSP, Tree-sitter
-- `docs/LANGUAGE.md` — implementation semantics and legacy language notes
-- `docs/FORMATS.md` — `.tbc`, `.techbin`, and metadata formats
-- `docs/STDLIB.md` — standard library reference
-- `docs/PIPELINE.md` — compiler/evolution pipeline
-- `docs/BOOTSTRAP_EVOLUTION.md` — bootstrap status and C-elimination analysis
-- `docs/PURITY_STATUS.md` — current blockers to removing stage0 C
-- `docs/architecture.md` — high-level architecture guide
-- `docs/tutorials/` — tutorial starts
-- `docs/cookbook/` — common recipes
-- `docs/MIGRATION.md` — release migration notes
+| Path | Purpose |
+| --- | --- |
+| `bootstrap/stage0/` | C bootstrap compiler, VM, JIT, and machine-model sources |
+| `bootstrap/stage1/` | Compiler, VM, runtime, JIT, and ecosystem code written in TECH |
+| `stdlib/` | TECH standard-library modules |
+| `mcp/` | Linker, optimization, pattern, PGO, and register-allocation passes |
+| `nlp/` | Natural-language frontend and comment expansion experiments |
+| `examples/` | Small programs and benchmarks |
+| `tests/` | Conformance, regression, benchmark, and research tests |
+| `docs/` | Language specification, tutorials, architecture, and implementation notes |
+| `kernel/` | Modeled TECH kernel experiment |
+| `unvm/` | Universal-VM engines, substrates, and verification experiments |
+| `tools/` | Formatter, linter, documentation, CI, editor, LSP, and DAP tooling |
+| `tech.toml` | Project metadata, build entry point, targets, and CI settings |
 
-## Notes for contributors
+## Documentation
 
-- Keep new runtime/tooling code in `.tech` unless it is explicitly stage0
-  quarantine code.
-- Add or update conformance tests whenever syntax or semantics change.
-- Keep `docs/SPEC.md`, `docs/grammar.peg`, formatter/linter/LSP behavior, and
-  compiler behavior aligned.
-- Never claim the stage0 C layer has been deleted until `test-bootstrap-pure`
-  proves the pure golden-seed chain without C execution.
+Start with:
+
+- [TECH 1.0 specification](docs/SPEC.md)
+- [Hello-world tutorial](docs/tutorials/hello-world.md)
+- [Language and implementation notes](docs/LANGUAGE.md)
+- [Architecture](docs/architecture.md)
+- [Compiler and runtime pipeline](docs/PIPELINE.md)
+- [Standard library reference](docs/STDLIB.md)
+- [Bootstrap guide](bootstrap/README.md)
+- [Documentation index](docs/README.md)
+
+The current limitations of the pure-TECH transition are tracked in
+[`docs/PURITY_STATUS.md`](docs/PURITY_STATUS.md). The stage0 C layer is still
+required for a cold start.
+
+## Contributing
+
+Keep compiler, formatter, linter, LSP, and specification changes aligned. Add
+or update tests when language behavior changes, and run at least `make test`
+and the relevant focused suite before opening a pull request. Keep new runtime
+and tooling code in `.tech` unless it belongs to the explicitly documented
+stage0 boundary.
