@@ -1,4 +1,9 @@
-# TECH Language Specification (core language)
+# TECH Language Notes
+
+> Normative spec update: `docs/SPEC.md` is now the TECH 1.0 source of truth,
+> and `docs/grammar.peg` is the machine-readable grammar seed used by the
+> formatter, linter, LSP, and Tree-sitter work. This file remains as the
+> implementation-semantics and historical language notes document.
 
 The whole language is built from **5 statement types** plus assignments
 inside blocks. Everything else is structure or expression.

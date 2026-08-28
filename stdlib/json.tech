@@ -1,0 +1,19 @@
+# stdlib/json.tech — deterministic JSON-lite parser/serializer primitives.
+FUNC json_is_digit(c : int<64>) : int<64> {
+  IF c >= 48 && c <= 57 { RETURN 1 }
+  RETURN 0
+}
+FUNC json_skip_ws(b : buf<>, i : int<64>) : int<64> {
+  WHILE i < len(b) && (b[i] == 32 || b[i] == 10 || b[i] == 13 || b[i] == 9) { i = i + 1 }
+  RETURN i
+}
+FUNC json_starts_object(b : buf<>) : int<64> {
+  DECL i : int<64> = json_skip_ws(b, 0)
+  IF i < len(b) && b[i] == 123 { RETURN 1 }
+  RETURN 0
+}
+FUNC json_starts_array(b : buf<>) : int<64> {
+  DECL i : int<64> = json_skip_ws(b, 0)
+  IF i < len(b) && b[i] == 91 { RETURN 1 }
+  RETURN 0
+}

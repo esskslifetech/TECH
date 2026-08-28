@@ -1,0 +1,14 @@
+# stdlib/collections.tech — buffer-backed collections.
+FUNC stack_push(s : buf<>, v : int<64>) : int<64> {
+  s[len(s)] = v
+  RETURN len(s)
+}
+FUNC stack_pop(s : buf<>) : int<64> {
+  IF len(s) == 0 { RETURN 0 }
+  RETURN s[len(s) - 1]
+}
+FUNC queue_get(q : buf<>, i : int<64>) : int<64> {
+  IF i < 0 || i >= len(q) { RETURN 0 }
+  RETURN q[i]
+}
+FUNC map_hash_key(k : buf<>) : int<64> { RETURN fnv1a(k) }

@@ -1,0 +1,4 @@
+# stdlib/time.tech — deterministic time facade.
+FUNC time_ms() : int<64> { RETURN sys_ms() }
+FUNC time_seconds() : int<64> { RETURN sys_ms() / 1000 }
+FUNC time_elapsed_ms(start : int<64>) : int<64> { RETURN sys_ms() - start }

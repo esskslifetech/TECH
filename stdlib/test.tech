@@ -1,0 +1,9 @@
+# stdlib/test.tech — tiny test framework.
+DECL test_failures : int<64> = 0
+FUNC test_assert_eq(name : str<utf8>, got : int<64>, want : int<64>) {
+  IF got != want {
+    test_failures = test_failures + 1
+    YIELD name
+  }
+}
+FUNC test_result() : int<64> { RETURN test_failures }

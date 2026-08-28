@@ -6,6 +6,11 @@
 # writes never race, and OUT-stream merging is thread-id ordered.
 #
 # Ranges pack into one int<64>: packed = (start << 32) | len.
+#
+# Enhanced with advanced scheduling algorithms:
+# - Cyclic scheduling for load balancing
+# - Priority-based scheduling
+# - Adaptive threshold selection
 
 # sched_part(tid, parts, total) -> packed range for worker tid
 FUNC sched_part(tid : int<64>, parts : int<64>, total : int<64>) : int<64> {
@@ -45,4 +50,182 @@ FUNC sched_choose(total : int<64>, threshold : int<64>, cap : int<64>) : int<64>
         w = 1
     }
     RETURN w
+}
+
+# ============================================================================
+# Advanced Scheduling Algorithms
+# ============================================================================
+
+# Cyclic scheduling for better load balancing with variable work items
+# Returns the starting index for worker tid in cyclic distribution
+FUNC sched_cyclic_start(tid : int<64>, parts : int<64>, total : int<64>) : int<64> {
+    RETURN tid
+}
+
+# Returns the stride for cyclic scheduling
+FUNC sched_cyclic_stride(parts : int<64>) : int<64> {
+    RETURN parts
+}
+
+# Returns the number of elements for worker tid in cyclic distribution
+FUNC sched_cyclic_count(tid : int<64>, parts : int<64>, total : int<64>) : int<64> {
+    DECL base : int<64> = total //// parts
+    DECL rem : int<64> = total % parts
+    IF tid < rem {
+        RETURN base + 1
+    }
+    RETURN base
+}
+
+# Priority-based scheduling: returns worker assignment based on priority
+# Lower priority values get assigned first
+FUNC sched_priority_assign(priority : buf<>, count : int<64>, parts : int<64>, result : buf<>) {
+    IF count <= 0 || parts <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < count {
+        result[i] = priority[i] % parts
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Adaptive threshold selection based on problem characteristics
+# Automatically adjusts parallelization threshold based on workload
+FUNC sched_adaptive_threshold(total : int<64>, complexity_factor : float<64>) : int<64> {
+    DECL base_threshold : int<64> = 64
+    DECL adjusted : int<64> = base_threshold
+    
+    IF complexity_factor > 2.0 {
+        adjusted = 32 # More complex tasks, lower threshold
+    }
+    IF complexity_factor < 0.5 {
+        adjusted = 128 # Simple tasks, higher threshold
+    }
+    
+    # Scale with total size
+    IF total > 10000 {
+        adjusted = adjusted * 2
+    }
+    
+    RETURN adjusted
+}
+
+# Block-based scheduling for cache efficiency
+# Partitions work into blocks of specified size, then distributes blocks
+FUNC sched_block_partition(total : int<64>, block_size : int<64>) : int<64> {
+    IF block_size <= 0 {
+        block_size = 64
+    }
+    DECL num_blocks : int<64> = (total + block_size - 1) //// block_size
+    RETURN num_blocks
+}
+
+# Get block range for a given block index
+FUNC sched_block_range(block_idx : int<64>, block_size : int<64>, total : int<64>) : int<64> {
+    DECL start : int<64> = block_idx * block_size
+    DECL end : int<64> = start + block_size
+    IF end > total {
+        end = total
+    }
+    DECL length : int<64> = end - start
+    RETURN (start << 32) | length
+}
+
+# Work-stealing aware scheduling preparation
+# Returns initial assignment and potential steal targets
+FUNC sched_worksteal_init(tid : int<64>, parts : int<64>) : int<64> {
+    # Simple round-robin initial assignment
+    RETURN tid % parts
+}
+
+# Load-aware scheduling: redistribute work based on completion rates
+# completion_rates: buffer of completion rates per worker (0.0 to 1.0)
+FUNC sched_load_aware_balance(completion_rates : buf<>, parts : int<64>, total : int<64>, new_assignment : buf<>) {
+    IF parts <= 0 {
+        RETURN 0
+    }
+    
+    # Calculate total completion rate
+    DECL total_rate : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < parts {
+        total_rate = total_rate + completion_rates[i]
+        i = i + 1
+    }
+    
+    IF total_rate < 0.0001 {
+        # No progress, use default distribution
+        i = 0
+        WHILE i < parts {
+            new_assignment[i] = sched_part(i, parts, total)
+            i = i + 1
+        }
+        RETURN 1
+    }
+    
+    # Distribute remaining work inversely proportional to completion rate
+    DECL remaining_work : int<64> = total
+    i = 0
+    WHILE i < parts {
+        DECL worker_load : float<64> = 1.0 - (completion_rates[i] / total_rate)
+        DECL worker_share : int<64> = (remaining_work * worker_load) //// parts
+        new_assignment[i] = worker_share
+        remaining_work = remaining_work - worker_share
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Utility Functions
+# ============================================================================
+
+# Calculate optimal block size based on cache characteristics
+FUNC sched_optimal_block_size(total : int<64>, cache_line_size : int<64>) : int<64> {
+    IF cache_line_size <= 0 {
+        cache_line_size = 64
+    }
+    
+    # Aim for blocks that are multiples of cache line size
+    DECL optimal : int<64> = cache_line_size * 4
+    
+    # Adjust based on total size
+    IF total < optimal {
+        optimal = total
+    }
+    
+    # Ensure blocks aren't too small
+    IF optimal < 32 {
+        optimal = 32
+    }
+    
+    RETURN optimal
+}
+
+# Estimate parallel efficiency based on worker count and problem size
+FUNC sched_parallel_efficiency(total : int<64>, parts : int<64>) : float<64> {
+    IF parts <= 1 {
+        RETURN 1.0
+    }
+    
+    # Amdahl's law approximation
+    # Assume serial fraction decreases with problem size
+    DECL serial_fraction : float<64> = 0.1
+    IF total > 10000 {
+        serial_fraction = 0.05
+    }
+    IF total > 100000 {
+        serial_fraction = 0.02
+    }
+    
+    DECL parallel_fraction : float<64> = 1.0 - serial_fraction
+    DECL speedup : float<64> = 1.0 / (serial_fraction + parallel_fraction / (parts * 1.0))
+    DECL efficiency : float<64> = speedup / (parts * 1.0)
+    
+    RETURN efficiency
 }

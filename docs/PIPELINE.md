@@ -116,3 +116,41 @@ Full per-item detail: `docs/EVOLUTION.md`. The semantic rules these
 passes obey (void builtins, `/` float, FLOW ranges, slots, IMPORT,
 trampolines) are the "Verified implementation semantics" section of
 `docs/LANGUAGE.md`.
+
+
+## Ecosystem command pipeline
+
+The planned high-level `tech` CLI now has an in-tree wrapper and TECH command
+cores:
+
+```text
+./tech build      -> bootstrap/stage1/build.tech
+./tech install    -> bootstrap/stage1/install.tech
+./tech fmt        -> tools/fmt.tech
+./tech lint       -> tools/lint.tech
+./tech doc        -> tools/doc.tech
+./tech ci         -> tools/ci.tech
+LSP/DAP services  -> tools/lsp.tech / tools/dap.tech
+Registry service  -> bootstrap/stage1/registry.tech
+Debugger core     -> bootstrap/stage1/debugger.tech
+```
+
+`make test-tools-pure` compiles these TECH cores. `make test-ecosystem` combines
+the command-core check with the TECH 1.0 spec/conformance, runtime, and JIT
+landing-zone checks.
+
+## Pure runtime/JIT pipeline
+
+The target pipeline for removing the stage0 C layer is now represented by:
+
+```text
+stdlib/syscall.tech             raw OS boundary facade
+bootstrap/stage1/runtime.tech   bytecode executor/runtime in TECH
+bootstrap/stage1/jit.tech       JIT coordinator in TECH
+bootstrap/stage1/emit_*.tech    architecture-specific machine-code emitters
+```
+
+Current tests validate presence and compilability; full parity gates remain:
+`test-runtime` must become VM-output parity across the corpus, `test-pure` must
+prove `rt1 == rt2 == rt3`, and `test-bootstrap-pure` must prove the compiler
+fixed point from a pure golden seed.

@@ -1,0 +1,8 @@
+{
+  "scopeName": "source.tech",
+  "patterns": [
+    { "name": "keyword.control.tech", "match": "\b(DECL|FUNC|RETURN|YIELD|IF|ELSE|WHILE|FLOW|META|MATCH|PARALLEL|ASYNC|AWAIT)\b" },
+    { "name": "comment.line.number-sign.tech", "match": "#.*$" },
+    { "name": "string.quoted.double.tech", "begin": "\"", "end": "\"" }
+  ]
+}

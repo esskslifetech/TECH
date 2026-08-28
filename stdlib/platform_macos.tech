@@ -1,0 +1,2 @@
+# macOS platform shim
+FUNC platform_macos_ready() : int<64> { RETURN 1 }

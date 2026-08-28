@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -e
+cd "$(dirname "$0")"
+cmd="${1:-help}"
+shift || true
+case "$cmd" in
+  build) make build "$@" ;;
+  clean) make clean "$@" ;;
+  run)
+    src="${1:-examples/hello.tech}"
+    mkdir -p build
+    ./techc compile "$src" -o build/run.tbc >/dev/null
+    ./techc run build/run.tbc
+    ;;
+  test) make test-conformance "$@" ;;
+  fmt) ./techc compile tools/fmt.tech -o build/fmt.tbc >/dev/null && echo "tech fmt: formatter core compiled" ;;
+  lint) ./techc compile tools/lint.tech -o build/lint.tbc >/dev/null && echo "tech lint: linter core compiled" ;;
+  doc) ./techc compile tools/doc.tech -o build/doc.tbc >/dev/null && echo "tech doc: documentation core compiled" ;;
+  ci) ./techc compile tools/ci.tech -o build/ci.tbc >/dev/null && echo "tech ci: CI generator core compiled" ;;
+  install) ./techc compile bootstrap/stage1/install.tech -o build/install.tbc >/dev/null && echo "tech install: package-manager core compiled" ;;
+  self-update) echo "tech self-update: release channel not configured yet" ;;
+  help|*) echo "usage: tech {build|clean|run [file.tech]|test|fmt|lint|doc|ci|install|self-update}" ;;
+esac

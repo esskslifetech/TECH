@@ -1,0 +1,295 @@
+# stdlib/math.tech — Advanced mathematical functions library
+#
+# Provides comprehensive mathematical operations for scientific computing,
+# engineering applications, and complex simulations. All functions are
+# pure .tech implementations with deterministic behavior.
+#
+# Categories:
+# - Basic arithmetic and trigonometric functions
+# - Statistical operations
+# - Numerical methods
+# - Physical constants
+# - Utility functions
+
+# Trigonometric constants (approximated values)
+DECL MATH_PI       : float<64> = 3.141592653589793
+DECL MATH_PI_2     : float<64> = 1.5707963267948966
+DECL MATH_PI_4     : float<64> = 0.7853981633974483
+DECL MATH_2_PI     : float<64> = 6.283185307179586
+DECL MATH_E        : float<64> = 2.718281828459045
+DECL MATH_SQRT2    : float<64> = 1.4142135623730951
+DECL MATH_SQRT3    : float<64> = 1.7320508075688772
+DECL MATH_GOLDEN   : float<64> = 1.618033988749895
+
+# Physical constants
+DECL MATH_G        : float<64> = 9.80665       # Earth gravity (m/s^2)
+DECL MATH_C        : float<64> = 299792458.0   # Speed of light (m/s)
+DECL MATH_K        : float<64> = 1.380649e-23  # Boltzmann constant (J/K)
+DECL MATH_R        : float<64> = 8.31446       # Gas constant (J/(mol·K))
+DECL MATH_NA       : float<64> = 6.02214e23    # Avogadro constant (1/mol)
+
+# ============================================================================
+# Basic Arithmetic Functions
+# ============================================================================
+
+# Minimum of two values
+FUNC math_min(a : float<64>, b : float<64>) : float<64> {
+    IF a < b {
+        RETURN a
+    }
+    RETURN b
+}
+
+# Maximum of two values
+FUNC math_max(a : float<64>, b : float<64>) : float<64> {
+    IF a > b {
+        RETURN a
+    }
+    RETURN b
+}
+
+# Clamp value to range [lo, hi]
+FUNC math_clamp(v : float<64>, lo : float<64>, hi : float<64>) : float<64> {
+    IF v < lo {
+        RETURN lo
+    }
+    IF v > hi {
+        RETURN hi
+    }
+    RETURN v
+}
+
+# Absolute value
+FUNC math_abs(v : float<64>) : float<64> {
+    IF v < 0.0 {
+        RETURN 0.0 - v
+    }
+    RETURN v
+}
+
+# ============================================================================
+# Trigonometric Functions (Simplified approximations)
+# ============================================================================
+
+# Sine approximation using Taylor series
+FUNC math_sin(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI] using integer division approximation
+    DECL n : int<64> = x //// MATH_2_PI
+    x = x - (n * 1.0) * MATH_2_PI
+    
+    # Taylor series: sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
+    DECL x2 : float<64> = x * x
+    DECL x3 : float<64> = x2 * x
+    DECL x5 : float<64> = x3 * x2
+    DECL x7 : float<64> = x5 * x2
+    
+    RETURN x - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0)
+}
+
+# Cosine approximation using Taylor series
+FUNC math_cos(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI]
+    DECL n : int<64> = x //// MATH_2_PI
+    x = x - (n * 1.0) * MATH_2_PI
+    
+    # Taylor series: cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
+    DECL x2 : float<64> = x * x
+    DECL x4 : float<64> = x2 * x2
+    DECL x6 : float<64> = x4 * x2
+    
+    RETURN 1.0 - (x2 / 2.0) + (x4 / 24.0) - (x6 / 720.0)
+}
+
+# Tangent approximation
+FUNC math_tan(x : float<64>) : float<64> {
+    DECL s : float<64> = math_sin(x)
+    DECL c : float<64> = math_cos(x)
+    IF math_abs(c) < 0.0000001 {
+        RETURN 0.0 # Avoid division by zero
+    }
+    RETURN s / c
+}
+
+# Square root using Newton-Raphson method
+FUNC math_sqrt(x : float<64>) : float<64> {
+    IF x < 0.0 {
+        RETURN 0.0 # Error case
+    }
+    IF x == 0.0 {
+        RETURN 0.0
+    }
+    
+    DECL guess : float<64> = x
+    DECL i : int<64> = 0
+    WHILE i < 10 {
+        guess = 0.5 * (guess + x / guess)
+        i = i + 1
+    }
+    RETURN guess
+}
+
+# ============================================================================
+# Statistical Functions
+# ============================================================================
+
+# Calculate mean of values in buffer
+FUNC math_mean(data : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < count {
+        sum = sum + data[i]
+        i = i + 1
+    }
+    RETURN sum / (count * 1.0)
+}
+
+# Calculate variance
+FUNC math_variance(data : buf<>, count : int<64>) : float<64> {
+    IF count <= 1 {
+        RETURN 0.0
+    }
+    
+    DECL mean_val : float<64> = math_mean(data, count)
+    DECL sum_sq : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count {
+        DECL diff : float<64> = data[i] - mean_val
+        sum_sq = sum_sq + diff * diff
+        i = i + 1
+    }
+    
+    RETURN sum_sq / (count * 1.0)
+}
+
+# Calculate standard deviation
+FUNC math_stddev(data : buf<>, count : int<64>) : float<64> {
+    RETURN math_sqrt(math_variance(data, count))
+}
+
+# Linear interpolation
+FUNC math_lerp(a : float<64>, b : float<64>, t : float<64>) : float<64> {
+    RETURN a + t * (b - a)
+}
+
+# ============================================================================
+# Signal Processing Utilities
+# ============================================================================
+
+# Fast approximate distance calculation
+FUNC math_distance(x1 : float<64>, y1 : float<64>, x2 : float<64>, y2 : float<64>) : float<64> {
+    DECL dx : float<64> = x2 - x1
+    DECL dy : float<64> = y2 - y1
+    RETURN math_sqrt(dx * dx + dy * dy)
+}
+
+# 3D distance calculation
+FUNC math_distance_3d(x1 : float<64>, y1 : float<64>, z1 : float<64>, 
+                       x2 : float<64>, y2 : float<64>, z2 : float<64>) : float<64> {
+    DECL dx : float<64> = x2 - x1
+    DECL dy : float<64> = y2 - y1
+    DECL dz : float<64> = z2 - z1
+    RETURN math_sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+# Linear regression slope calculation
+FUNC math_linear_slope(x_data : buf<>, y_data : buf<>, count : int<64>) : float<64> {
+    IF count < 2 {
+        RETURN 0.0
+    }
+    
+    DECL sum_x : float<64> = 0.0
+    DECL sum_y : float<64> = 0.0
+    DECL sum_xy : float<64> = 0.0
+    DECL sum_x2 : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count {
+        sum_x = sum_x + x_data[i]
+        sum_y = sum_y + y_data[i]
+        sum_xy = sum_xy + x_data[i] * y_data[i]
+        sum_x2 = sum_x2 + x_data[i] * x_data[i]
+        i = i + 1
+    }
+    
+    DECL numerator : float<64> = (count * 1.0) * sum_xy - sum_x * sum_y
+    DECL denominator : float<64> = (count * 1.0) * sum_x2 - sum_x * sum_x
+    
+    IF math_abs(denominator) < 0.0000001 {
+        RETURN 0.0
+    }
+    
+    RETURN numerator / denominator
+}
+
+# ============================================================================
+# Numerical Methods
+# ============================================================================
+
+# Simple numerical integration using trapezoidal rule
+FUNC math_integrate_trap(f_data : buf<>, dx : float<64>, count : int<64>) : float<64> {
+    IF count < 2 {
+        RETURN 0.0
+    }
+    
+    DECL result : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count - 1 {
+        result = result + (f_data[i] + f_data[i + 1]) * dx / 2.0
+        i = i + 1
+    }
+    
+    RETURN result
+}
+
+# ============================================================================
+# Utility Functions
+# ============================================================================
+
+# Convert degrees to radians
+FUNC math_deg2rad(deg : float<64>) : float<64> {
+    RETURN deg * MATH_PI / 180.0
+}
+
+# Convert radians to degrees
+FUNC math_rad2deg(rad : float<64>) : float<64> {
+    RETURN rad * 180.0 / MATH_PI
+}
+
+# Floating point comparison with tolerance
+FUNC math_feq(a : float<64>, b : float<64>, tol : float<64>) : int<64> {
+    IF math_abs(a - b) < tol {
+        RETURN 1
+    }
+    RETURN 0
+}
+
+# Sign function
+FUNC math_sign(v : float<64>) : int<64> {
+    IF v > 0.0 {
+        RETURN 1
+    }
+    IF v < 0.0 {
+        RETURN 0 - 1
+    }
+    RETURN 0
+}
+
+# Step function (Heaviside)
+FUNC math_step(v : float<64>) : float<64> {
+    IF v >= 0.0 {
+        RETURN 1.0
+    }
+    RETURN 0.0
+}
+
+# Smooth step function (Hermite interpolation)
+FUNC math_smooth_step(edge0 : float<64>, edge1 : float<64>, x : float<64>) : float<64> {
+    DECL t : float<64> = math_clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    RETURN t * t * (3.0 - 2.0 * t)
+}

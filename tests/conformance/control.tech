@@ -1,0 +1,7 @@
+DECL i : int<64> = 0
+DECL sum : int<64> = 0
+WHILE i < 5 {
+  sum = sum + i
+  i = i + 1
+}
+YIELD sum

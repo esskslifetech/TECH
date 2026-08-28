@@ -1,0 +1,6 @@
+# bootstrap/stage1/registry.tech — package registry core.
+FUNC registry_route_versions(path : buf<>) : int<64> {
+  IF len(path) >= 10 && path[0] == 47 && path[1] == 112 { RETURN 1 }
+  RETURN 0
+}
+FUNC registry_integrity(pkg : buf<>) : int<64> { RETURN fnv1a(pkg) }

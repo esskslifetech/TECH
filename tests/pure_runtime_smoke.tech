@@ -1,0 +1,2 @@
+DECL marker : int<64> = 1010
+YIELD marker

@@ -1,0 +1,549 @@
+# stdlib/signal.tech — Signal processing and analysis library
+#
+# Provides comprehensive signal processing capabilities for time-series analysis,
+# filtering, transform operations, and correlation functions. Useful for audio
+# processing, sensor data analysis, and scientific simulations.
+#
+# Categories:
+# - Basic signal operations
+# - Digital filters
+# - Statistical signal analysis
+# - Correlation and convolution
+# - Frequency domain operations
+
+# Basic mathematical constants and functions needed
+DECL SIGNAL_PI : float<64> = 3.141592653589793
+
+# Simple square root approximation
+FUNC signal_sqrt(x : float<64>) : float<64> {
+    IF x < 0.0 {
+        RETURN 0.0
+    }
+    IF x == 0.0 {
+        RETURN 0.0
+    }
+    
+    DECL guess : float<64> = x
+    DECL i : int<64> = 0
+    WHILE i < 10 {
+        guess = 0.5 * (guess + x / guess)
+        i = i + 1
+    }
+    RETURN guess
+}
+
+# Simple absolute value
+FUNC signal_abs(v : float<64>) : float<64> {
+    IF v < 0.0 {
+        RETURN 0.0 - v
+    }
+    RETURN v
+}
+
+# Simple cosine approximation
+FUNC signal_cos(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI]
+    DECL n : int<64> = x //// (2.0 * SIGNAL_PI)
+    x = x - (n * 1.0) * (2.0 * SIGNAL_PI)
+    
+    # Taylor series: cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
+    DECL x2 : float<64> = x * x
+    DECL x4 : float<64> = x2 * x2
+    DECL x6 : float<64> = x4 * x2
+    
+    RETURN 1.0 - (x2 / 2.0) + (x4 / 24.0) - (x6 / 720.0)
+}
+
+# Simple sine approximation
+FUNC signal_sin(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI]
+    DECL n : int<64> = x //// (2.0 * SIGNAL_PI)
+    x = x - (n * 1.0) * (2.0 * SIGNAL_PI)
+    
+    # Taylor series: sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
+    DECL x2 : float<64> = x * x
+    DECL x3 : float<64> = x2 * x
+    DECL x5 : float<64> = x3 * x2
+    DECL x7 : float<64> = x5 * x2
+    
+    RETURN x - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0)
+}
+
+# Simple mean calculation
+FUNC signal_mean(data : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum : float<64> = 0.0
+    DECL i : int<64> = 0
+    WHILE i < count {
+        sum = sum + data[i]
+        i = i + 1
+    }
+    RETURN sum / (count * 1.0)
+}
+
+# Simple variance calculation
+FUNC signal_variance(data : buf<>, count : int<64>) : float<64> {
+    IF count <= 1 {
+        RETURN 0.0
+    }
+    
+    DECL mean_val : float<64> = signal_mean(data, count)
+    DECL sum_sq : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count {
+        DECL diff : float<64> = data[i] - mean_val
+        sum_sq = sum_sq + diff * diff
+        i = i + 1
+    }
+    
+    RETURN sum_sq / (count * 1.0)
+}
+
+# Simple standard deviation
+FUNC signal_stddev(data : buf<>, count : int<64>) : float<64> {
+    RETURN signal_sqrt(signal_variance(data, count))
+}
+
+# ============================================================================
+# Basic Signal Operations
+# ============================================================================
+
+# Signal normalization to [-1, 1] range
+FUNC signal_normalize(signal : buf<>, count : int<64>, result : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    # Find min and max
+    DECL min_val : float<64> = signal[0]
+    DECL max_val : float<64> = signal[0]
+    DECL i : int<64> = 1
+    
+    WHILE i < count {
+        IF signal[i] < min_val {
+            min_val = signal[i]
+        }
+        IF signal[i] > max_val {
+            max_val = signal[i]
+        }
+        i = i + 1
+    }
+    
+    # Normalize
+    DECL range : float<64> = max_val - min_val
+    IF range < 0.0000001 {
+        # Constant signal
+        i = 0
+        WHILE i < count {
+            result[i] = 0.0
+            i = i + 1
+        }
+        RETURN 1
+    }
+    
+    i = 0
+    WHILE i < count {
+        result[i] = 2.0 * (signal[i] - min_val) / range - 1.0
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Signal scaling with gain
+FUNC signal_scale(signal : buf<>, count : int<64>, gain : float<64>, result : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < count {
+        result[i] = signal[i] * gain
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# Signal offset/bias addition
+FUNC signal_offset(signal : buf<>, count : int<64>, offset : float<64>, result : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < count {
+        result[i] = signal[i] + offset
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# ============================================================================
+# Digital Filters
+# ============================================================================
+
+# Simple moving average filter
+FUNC signal_moving_average(signal : buf<>, count : int<64>, window_size : int<64>, result : buf<>) {
+    IF window_size <= 0 || window_size > count {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < count {
+        DECL sum : float<64> = 0.0
+        DECL window_count : int<64> = 0
+        DECL j : int<64> = 0
+        
+        WHILE j < window_size && (i + j) < count {
+            sum = sum + signal[i + j]
+            window_count = window_count + 1
+            j = j + 1
+        }
+        
+        IF window_count > 0 {
+            result[i] = sum / (window_count * 1.0)
+        }
+        ELSE {
+            result[i] = 0.0
+        }
+        
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Exponential moving average filter
+FUNC signal_ema(signal : buf<>, count : int<64>, alpha : float<64>, result : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    # Alpha should be in (0, 1]
+    IF alpha <= 0.0 {
+        alpha = 0.1
+    }
+    IF alpha > 1.0 {
+        alpha = 1.0
+    }
+    
+    result[0] = signal[0]
+    DECL i : int<64> = 1
+    
+    WHILE i < count {
+        result[i] = alpha * signal[i] + (1.0 - alpha) * result[i - 1]
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Simple high-pass filter (signal - EMA)
+FUNC signal_highpass(signal : buf<>, count : int<64>, alpha : float<64>, result : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    # Compute EMA first
+    signal_ema(signal, count, alpha, result)
+    
+    # High-pass = original - low-pass
+    DECL i : int<64> = 0
+    WHILE i < count {
+        result[i] = signal[i] - result[i]
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Statistical Signal Analysis
+# ============================================================================
+
+# Root mean square (RMS) calculation
+FUNC signal_rms(signal : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum_sq : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count {
+        sum_sq = sum_sq + signal[i] * signal[i]
+        i = i + 1
+    }
+    
+    RETURN signal_sqrt(sum_sq / (count * 1.0))
+}
+
+# Peak-to-peak amplitude
+FUNC signal_peak_to_peak(signal : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL min_val : float<64> = signal[0]
+    DECL max_val : float<64> = signal[0]
+    DECL i : int<64> = 1
+    
+    WHILE i < count {
+        IF signal[i] < min_val {
+            min_val = signal[i]
+        }
+        IF signal[i] > max_val {
+            max_val = signal[i]
+        }
+        i = i + 1
+    }
+    
+    RETURN max_val - min_val
+}
+
+# Signal energy calculation
+FUNC signal_energy(signal : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL energy : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < count {
+        energy = energy + signal[i] * signal[i]
+        i = i + 1
+    }
+    
+    RETURN energy
+}
+
+# Signal power (average power)
+FUNC signal_power(signal : buf<>, count : int<64>) : float<64> {
+    IF count <= 0 {
+        RETURN 0.0
+    }
+    
+    RETURN signal_energy(signal, count) / (count * 1.0)
+}
+
+# Zero-crossing rate detection
+FUNC signal_zero_crossing_rate(signal : buf<>, count : int<64>) : float<64> {
+    IF count <= 1 {
+        RETURN 0.0
+    }
+    
+    DECL crossings : int<64> = 0
+    DECL i : int<64> = 1
+    
+    WHILE i < count {
+        IF (signal[i] >= 0.0 && signal[i - 1] < 0.0) || (signal[i] < 0.0 && signal[i - 1] >= 0.0) {
+            crossings = crossings + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN (crossings * 1.0) / (count * 1.0)
+}
+
+# ============================================================================
+# Correlation and Convolution
+# ============================================================================
+
+# Auto-correlation calculation
+FUNC signal_autocorrelation(signal : buf<>, count : int<64>, max_lag : int<64>, result : buf<>) {
+    IF count <= 0 || max_lag <= 0 {
+        RETURN 0
+    }
+    
+    IF max_lag > count {
+        max_lag = count
+    }
+    
+    DECL lag : int<64> = 0
+    WHILE lag < max_lag {
+        DECL sum : float<64> = 0.0
+        DECL i : int<64> = 0
+        
+        WHILE i < count - lag {
+            sum = sum + signal[i] * signal[i + lag]
+            i = i + 1
+        }
+        
+        result[lag] = sum / (count - lag)
+        lag = lag + 1
+    }
+    
+    RETURN 1
+}
+
+# Cross-correlation between two signals
+FUNC signal_cross_correlation(signal1 : buf<>, signal2 : buf<>, count : int<64>, max_lag : int<64>, result : buf<>) {
+    IF count <= 0 || max_lag <= 0 {
+        RETURN 0
+    }
+    
+    IF max_lag > count {
+        max_lag = count
+    }
+    
+    DECL lag : int<64> = 0
+    WHILE lag < max_lag {
+        DECL sum : float<64> = 0.0
+        DECL i : int<64> = 0
+        
+        WHILE i < count - lag {
+            sum = sum + signal1[i] * signal2[i + lag]
+            i = i + 1
+        }
+        
+        result[lag] = sum / (count - lag)
+        lag = lag + 1
+    }
+    
+    RETURN 1
+}
+
+# Simple convolution operation
+FUNC signal_convolution(signal : buf<>, kernel : buf<>, signal_count : int<64>, kernel_count : int<64>, result : buf<>) {
+    IF signal_count <= 0 || kernel_count <= 0 {
+        RETURN 0
+    }
+    
+    DECL result_count : int<64> = signal_count + kernel_count - 1
+    DECL i : int<64> = 0
+    
+    WHILE i < result_count {
+        DECL sum : float<64> = 0.0
+        DECL j : int<64> = 0
+        
+        WHILE j < kernel_count {
+            DECL signal_idx : int<64> = i - j
+            IF signal_idx >= 0 && signal_idx < signal_count {
+                sum = sum + signal[signal_idx] * kernel[j]
+            }
+            j = j + 1
+        }
+        
+        result[i] = sum
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Frequency Domain Operations (Simplified)
+# ============================================================================
+
+# Discrete Fourier Transform (simplified, for small signals)
+FUNC signal_dft(signal : buf<>, count : int<64>, real_result : buf<>, imag_result : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    DECL k : int<64> = 0
+    WHILE k < count {
+        DECL sum_real : float<64> = 0.0
+        DECL sum_imag : float<64> = 0.0
+        DECL n : int<64> = 0
+        
+        WHILE n < count {
+            DECL angle : float<64> = 2.0 * SIGNAL_PI * k * n / (count * 1.0)
+            sum_real = sum_real + signal[n] * signal_cos(angle)
+            sum_imag = sum_imag - signal[n] * signal_sin(angle)
+            n = n + 1
+        }
+        
+        real_result[k] = sum_real
+        imag_result[k] = sum_imag
+        k = k + 1
+    }
+    
+    RETURN 1
+}
+
+# Magnitude spectrum from DFT results
+FUNC signal_magnitude_spectrum(real : buf<>, imag : buf<>, count : int<64>, magnitude : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < count {
+        magnitude[i] = signal_sqrt(real[i] * real[i] + imag[i] * imag[i])
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# ============================================================================
+# Window Functions
+# ============================================================================
+
+# Hamming window
+FUNC signal_hamming_window(count : int<64>, window : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < count {
+        window[i] = 0.54 - 0.46 * signal_cos(2.0 * SIGNAL_PI * i / (count - 1))
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# Hanning window
+FUNC signal_hanning_window(count : int<64>, window : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < count {
+        window[i] = 0.5 * (1.0 - signal_cos(2.0 * SIGNAL_PI * i / (count - 1)))
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# Apply window to signal
+FUNC signal_apply_window(signal : buf<>, window : buf<>, count : int<64>, result : buf<>) {
+    DECL i : int<64> = 0
+    WHILE i < count {
+        result[i] = signal[i] * window[i]
+        i = i + 1
+    }
+    RETURN 1
+}
+
+# ============================================================================
+# Feature Extraction
+# ============================================================================
+
+# Extract basic signal features
+FUNC signal_extract_features(signal : buf<>, count : int<64>, features : buf<>) {
+    IF count <= 0 {
+        RETURN 0
+    }
+    
+    # Features: [mean, std, rms, min, max, energy, zero_crossing_rate]
+    features[0] = signal_mean(signal, count)
+    features[1] = signal_stddev(signal, count)
+    features[2] = signal_rms(signal, count)
+    
+    DECL min_val : float<64> = signal[0]
+    DECL max_val : float<64> = signal[0]
+    DECL i : int<64> = 1
+    
+    WHILE i < count {
+        IF signal[i] < min_val {
+            min_val = signal[i]
+        }
+        IF signal[i] > max_val {
+            max_val = signal[i]
+        }
+        i = i + 1
+    }
+    
+    features[3] = min_val
+    features[4] = max_val
+    features[5] = signal_energy(signal, count)
+    features[6] = signal_zero_crossing_rate(signal, count)
+    
+    RETURN 1
+}

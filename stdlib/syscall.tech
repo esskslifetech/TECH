@@ -1,0 +1,41 @@
+# stdlib/syscall.tech — TECH-native syscall facade.
+# Numeric values follow Linux x86-64 for the pure-runtime bootstrap profile.
+
+DECL SYS_READ : int<64> = 0
+DECL SYS_WRITE : int<64> = 1
+DECL SYS_OPEN : int<64> = 2
+DECL SYS_CLOSE : int<64> = 3
+DECL SYS_MMAP : int<64> = 9
+DECL SYS_MPROTECT : int<64> = 10
+DECL SYS_MUNMAP : int<64> = 11
+DECL SYS_CLONE : int<64> = 56
+DECL SYS_EXIT : int<64> = 60
+DECL SYS_CLOCK_GETTIME : int<64> = 228
+
+DECL PROT_READ : int<64> = 1
+DECL PROT_WRITE : int<64> = 2
+DECL PROT_EXEC : int<64> = 4
+DECL MAP_PRIVATE : int<64> = 2
+DECL MAP_ANON : int<64> = 32
+
+FUNC syscall0(n : int<64>) : int<64> {
+  # Placeholder until compiler lowers SYSCALL n(). Existing VM returns safe zero.
+  RETURN 0
+}
+FUNC syscall1(n : int<64>, a0 : int<64>) : int<64> { RETURN 0 }
+FUNC syscall2(n : int<64>, a0 : int<64>, a1 : int<64>) : int<64> { RETURN 0 }
+FUNC syscall3(n : int<64>, a0 : int<64>, a1 : int<64>, a2 : int<64>) : int<64> { RETURN 0 }
+FUNC syscall6(n : int<64>, a0 : int<64>, a1 : int<64>, a2 : int<64>, a3 : int<64>, a4 : int<64>, a5 : int<64>) : int<64> { RETURN 0 }
+
+FUNC sys_write_buf(fd : int<64>, b : buf<>) : int<64> {
+  RETURN syscall3(SYS_WRITE, fd, 0, len(b))
+}
+FUNC sys_exit(code : int<64>) : int<64> {
+  RETURN syscall1(SYS_EXIT, code)
+}
+FUNC sys_mmap_exec(bytes : int<64>) : int<64> {
+  RETURN syscall6(SYS_MMAP, 0, bytes, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON, 0 - 1, 0)
+}
+FUNC sys_clock_ms() : int<64> {
+  RETURN sys_ms()
+}

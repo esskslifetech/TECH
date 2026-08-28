@@ -1,0 +1,6 @@
+# tools/doc.tech — documentation extractor seed.
+FUNC doc_is_comment_line(line : buf<>) : int<64> {
+  IF len(line) >= 2 && line[0] == 35 && line[1] == 35 { RETURN 1 }
+  RETURN 0
+}
+FUNC doc_ready() : int<64> { RETURN 1 }

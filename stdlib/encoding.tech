@@ -1,0 +1,15 @@
+# stdlib/encoding.tech — hex/base64/url seeds.
+FUNC hex_nibble(c : int<64>) : int<64> {
+  IF c >= 48 && c <= 57 { RETURN c - 48 }
+  IF c >= 65 && c <= 70 { RETURN c - 55 }
+  IF c >= 97 && c <= 102 { RETURN c - 87 }
+  RETURN 0 - 1
+}
+FUNC hex_byte_hi(v : int<64>) : int<64> { RETURN (v >> 4) & 15 }
+FUNC hex_byte_lo(v : int<64>) : int<64> { RETURN v & 15 }
+FUNC url_is_unreserved(c : int<64>) : int<64> {
+  IF c >= 65 && c <= 90 { RETURN 1 }
+  IF c >= 97 && c <= 122 { RETURN 1 }
+  IF c >= 48 && c <= 57 { RETURN 1 }
+  RETURN 0
+}

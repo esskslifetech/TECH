@@ -1,0 +1,2 @@
+DECL x : int<64> = 41
+YIELD x + 1

@@ -1,0 +1,4 @@
+# bootstrap/stage1/install.tech — package manager core.
+FUNC install_pkg_hash(manifest : buf<>, body : buf<>) : int<64> { RETURN fnv1a(manifest) ^ fnv1a(body) }
+FUNC install_verify(got : int<64>, want : int<64>) : int<64> { IF got == want { RETURN 1 } RETURN 0 }
+FUNC install_semver_major(v : buf<>) : int<64> { IF len(v) == 0 { RETURN 0 } RETURN v[0] - 48 }

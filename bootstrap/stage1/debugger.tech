@@ -1,0 +1,6 @@
+# bootstrap/stage1/debugger.tech — instrumented runtime/debugger core.
+DECL dbg_breakpoints : buf<1024, int<64>> = null
+FUNC dbg_set_break(ip : int<64>) { dbg_breakpoints[ip] = 1 }
+FUNC dbg_clear_break(ip : int<64>) { dbg_breakpoints[ip] = 0 }
+FUNC dbg_is_break(ip : int<64>) : int<64> { RETURN dbg_breakpoints[ip] }
+FUNC dbg_step(ip : int<64>) : int<64> { RETURN ip + 1 }

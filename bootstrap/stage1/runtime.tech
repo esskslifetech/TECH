@@ -1,0 +1,17 @@
+# bootstrap/stage1/runtime.tech — pure TECH runtime landing zone.
+# Mirrors VM responsibilities while syscall lowering is brought online.
+
+DECL RT_OK : int<64> = 0
+DECL RT_TRAP : int<64> = 1
+DECL rt_steps : int<64> = 0
+
+FUNC rt_reset() { rt_steps = 0 }
+FUNC rt_tick() { rt_steps = rt_steps + 1 }
+FUNC rt_status() : int<64> { RETURN RT_OK }
+FUNC rt_run_bytecode(path : buf<>) : int<64> {
+  DECL program : buf<> = load(path)
+  IF len(program) == 0 { RETURN RT_TRAP }
+  rt_tick()
+  RETURN RT_OK
+}
+FUNC rt_fixed_point_marker() : int<64> { RETURN 1010 }

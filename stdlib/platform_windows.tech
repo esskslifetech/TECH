@@ -1,0 +1,2 @@
+# Windows platform shim
+FUNC platform_windows_ready() : int<64> { RETURN 1 }

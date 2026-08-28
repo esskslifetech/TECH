@@ -1,0 +1,614 @@
+# stdlib/matrix.tech — Linear algebra and matrix operations library
+#
+# Provides comprehensive matrix operations for scientific computing,
+# simulations, and engineering applications. Supports matrices up to
+# reasonable sizes with efficient algorithms.
+#
+# Categories:
+# - Basic matrix operations
+# - Matrix transformations
+# - Linear solvers
+# - Eigenvalue approximations
+# - Special matrices
+
+# Mathematical constants and helper functions (self-contained)
+DECL MATRIX_PI : float<64> = 3.141592653589793
+
+# Basic mathematical helper functions
+FUNC matrix_abs(v : float<64>) : float<64> {
+    IF v < 0.0 {
+        RETURN 0.0 - v
+    }
+    RETURN v
+}
+
+FUNC matrix_sqrt(x : float<64>) : float<64> {
+    IF x < 0.0 {
+        RETURN 0.0
+    }
+    IF x == 0.0 {
+        RETURN 0.0
+    }
+    
+    DECL guess : float<64> = x
+    DECL i : int<64> = 0
+    WHILE i < 10 {
+        guess = 0.5 * (guess + x / guess)
+        i = i + 1
+    }
+    RETURN guess
+}
+
+FUNC matrix_cos(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI]
+    DECL n : int<64> = x //// (2.0 * MATRIX_PI)
+    x = x - (n * 1.0) * (2.0 * MATRIX_PI)
+    
+    # Taylor series: cos(x) = 1 - x^2/2! + x^4/4! - x^6/6! + ...
+    DECL x2 : float<64> = x * x
+    DECL x4 : float<64> = x2 * x2
+    DECL x6 : float<64> = x4 * x2
+    
+    RETURN 1.0 - (x2 / 2.0) + (x4 / 24.0) - (x6 / 720.0)
+}
+
+FUNC matrix_sin(x : float<64>) : float<64> {
+    # Normalize to [-PI, PI]
+    DECL n : int<64> = x //// (2.0 * MATRIX_PI)
+    x = x - (n * 1.0) * (2.0 * MATRIX_PI)
+    
+    # Taylor series: sin(x) = x - x^3/3! + x^5/5! - x^7/7! + ...
+    DECL x2 : float<64> = x * x
+    DECL x3 : float<64> = x2 * x
+    DECL x5 : float<64> = x3 * x2
+    DECL x7 : float<64> = x5 * x2
+    
+    RETURN x - (x3 / 6.0) + (x5 / 120.0) - (x7 / 5040.0)
+}
+
+# ============================================================================
+# Basic Matrix Operations
+# ============================================================================
+
+# Matrix addition: result = a + b
+# Matrices stored in row-major order: a[row * cols + col]
+FUNC matrix_add(a : buf<>, b : buf<>, rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = a[i] + b[i]
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Matrix subtraction: result = a - b
+FUNC matrix_subtract(a : buf<>, b : buf<>, rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = a[i] - b[i]
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Scalar multiplication: result = scalar * a
+FUNC matrix_scalar_mult(a : buf<>, rows : int<64>, cols : int<64>, scalar : float<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = scalar * a[i]
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Matrix multiplication: result = a * b
+# a: rows_a x cols_a, b: cols_a x cols_b, result: rows_a x cols_b
+FUNC matrix_multiply(a : buf<>, b : buf<>, rows_a : int<64>, cols_a : int<64>, cols_b : int<64>, result : buf<>) {
+    IF rows_a <= 0 || cols_a <= 0 || cols_b <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < rows_a {
+        DECL j : int<64> = 0
+        WHILE j < cols_b {
+            DECL sum : float<64> = 0.0
+            DECL k : int<64> = 0
+            WHILE k < cols_a {
+                sum = sum + a[i * cols_a + k] * b[k * cols_b + j]
+                k = k + 1
+            }
+            result[i * cols_b + j] = sum
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Matrix transpose: result = a^T
+FUNC matrix_transpose(a : buf<>, rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < rows {
+        DECL j : int<64> = 0
+        WHILE j < cols {
+            result[j * rows + i] = a[i * cols + j]
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Matrix Transformations
+# ============================================================================
+
+# Create identity matrix
+FUNC matrix_identity(rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = 0.0
+        i = i + 1
+    }
+    
+    DECL diag : int<64> = 0
+    WHILE diag < rows && diag < cols {
+        result[diag * cols + diag] = 1.0
+        diag = diag + 1
+    }
+    
+    RETURN 1
+}
+
+# Create zero matrix
+FUNC matrix_zero(rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = 0.0
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Diagonal matrix from vector
+FUNC matrix_diagonal(vec : buf<>, size : int<64>, result : buf<>) {
+    IF size <= 0 {
+        RETURN 0
+    }
+    
+    DECL total : int<64> = size * size
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        result[i] = 0.0
+        i = i + 1
+    }
+    
+    DECL diag : int<64> = 0
+    WHILE diag < size {
+        result[diag * size + diag] = vec[diag]
+        diag = diag + 1
+    }
+    
+    RETURN 1
+}
+
+# 2D rotation matrix (for robotics/graphics)
+FUNC matrix_rotation_2d(angle : float<64>, result : buf<>) {
+    # 2x2 rotation matrix:
+    # [ cos(θ)  -sin(θ) ]
+    # [ sin(θ)   cos(θ) ]
+    
+    DECL c : float<64> = matrix_cos(angle)
+    DECL s : float<64> = matrix_sin(angle)
+    
+    result[0] = c
+    result[1] = 0.0 - s
+    result[2] = s
+    result[3] = c
+    
+    RETURN 1
+}
+
+# 3D rotation matrix around X-axis
+FUNC matrix_rotation_3d_x(angle : float<64>, result : buf<>) {
+    # 3x3 rotation around X:
+    # [ 1     0        0    ]
+    # [ 0  cos(θ)  -sin(θ) ]
+    # [ 0  sin(θ)   cos(θ) ]
+    
+    DECL c : float<64> = matrix_cos(angle)
+    DECL s : float<64> = matrix_sin(angle)
+    
+    result[0] = 1.0
+    result[1] = 0.0
+    result[2] = 0.0
+    result[3] = 0.0
+    result[4] = c
+    result[5] = 0.0 - s
+    result[6] = 0.0
+    result[7] = s
+    result[8] = c
+    
+    RETURN 1
+}
+
+# 3D rotation matrix around Y-axis
+FUNC matrix_rotation_3d_y(angle : float<64>, result : buf<>) {
+    # 3x3 rotation around Y:
+    # [  cos(θ)   0   sin(θ) ]
+    # [    0      1     0    ]
+    # [ -sin(θ)   0   cos(θ) ]
+    
+    DECL c : float<64> = matrix_cos(angle)
+    DECL s : float<64> = matrix_sin(angle)
+    
+    result[0] = c
+    result[1] = 0.0
+    result[2] = s
+    result[3] = 0.0
+    result[4] = 1.0
+    result[5] = 0.0
+    result[6] = 0.0 - s
+    result[7] = 0.0
+    result[8] = c
+    
+    RETURN 1
+}
+
+# 3D rotation matrix around Z-axis
+FUNC matrix_rotation_3d_z(angle : float<64>, result : buf<>) {
+    # 3x3 rotation around Z:
+    # [ cos(θ)  -sin(θ)   0 ]
+    # [ sin(θ)   cos(θ)   0 ]
+    # [   0        0      1 ]
+    
+    DECL c : float<64> = matrix_cos(angle)
+    DECL s : float<64> = matrix_sin(angle)
+    
+    result[0] = c
+    result[1] = 0.0 - s
+    result[2] = 0.0
+    result[3] = s
+    result[4] = c
+    result[5] = 0.0
+    result[6] = 0.0
+    result[7] = 0.0
+    result[8] = 1.0
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Matrix Properties
+# ============================================================================
+
+# Matrix trace (sum of diagonal elements)
+FUNC matrix_trace(a : buf<>, rows : int<64>, cols : int<64>) : float<64> {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum : float<64> = 0.0
+    DECL diag : int<64> = 0
+    WHILE diag < rows && diag < cols {
+        sum = sum + a[diag * cols + diag]
+        diag = diag + 1
+    }
+    
+    RETURN sum
+}
+
+# Matrix determinant (2x2)
+FUNC matrix_determinant_2x2(a : buf<>) : float<64> {
+    # det = a[0]*a[3] - a[1]*a[2]
+    RETURN a[0] * a[3] - a[1] * a[2]
+}
+
+# Matrix determinant (3x3)
+FUNC matrix_determinant_3x3(a : buf<>) : float<64> {
+    # Using cofactor expansion
+    DECL det : float<64> = 0.0
+    
+    # First row expansion
+    det = det + a[0] * (a[4] * a[8] - a[5] * a[7])
+    det = det - a[1] * (a[3] * a[8] - a[5] * a[6])
+    det = det + a[2] * (a[3] * a[7] - a[4] * a[6])
+    
+    RETURN det
+}
+
+# Matrix norm (Frobenius norm)
+FUNC matrix_norm(a : buf<>, rows : int<64>, cols : int<64>) : float<64> {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum_sq : float<64> = 0.0
+    DECL total : int<64> = rows * cols
+    DECL i : int<64> = 0
+    
+    WHILE i < total {
+        sum_sq = sum_sq + a[i] * a[i]
+        i = i + 1
+    }
+    
+    RETURN matrix_sqrt(sum_sq)
+}
+
+# ============================================================================
+# Linear Solvers
+# ============================================================================
+
+# Gaussian elimination for solving Ax = b
+# a: n x n matrix, b: n vector, x: result vector
+FUNC matrix_solve_gaussian(a : buf<>, b : buf<>, n : int<64>, x : buf<>) : int<64> {
+    IF n <= 0 {
+        RETURN 0
+    }
+    
+    # Create augmented matrix [A|b]
+    DECL aug_size : int<64> = n * (n + 1)
+    DECL aug : buf<128, float<64>> = null
+    
+    # Copy A and b into augmented matrix
+    DECL i : int<64> = 0
+    WHILE i < n {
+        DECL j : int<64> = 0
+        WHILE j < n {
+            aug[i * (n + 1) + j] = a[i * n + j]
+            j = j + 1
+        }
+        aug[i * (n + 1) + n] = b[i]
+        i = i + 1
+    }
+    
+    # Forward elimination with partial pivoting
+    DECL k : int<64> = 0
+    WHILE k < n {
+        # Find pivot
+        DECL max_row : int<64> = k
+        DECL max_val : float<64> = matrix_abs(aug[k * (n + 1) + k])
+        
+        DECL i_pivot : int<64> = k + 1
+        WHILE i_pivot < n {
+            DECL val : float<64> = matrix_abs(aug[i_pivot * (n + 1) + k])
+            IF val > max_val {
+                max_val = val
+                max_row = i_pivot
+            }
+            i_pivot = i_pivot + 1
+        }
+        
+        # Check for singularity
+        IF max_val < 0.0000001 {
+            RETURN 0 # Singular matrix
+        }
+        
+        # Swap rows if necessary
+        IF max_row != k {
+            DECL j_swap : int<64> = 0
+            WHILE j_swap < n + 1 {
+                DECL temp : float<64> = aug[k * (n + 1) + j_swap]
+                aug[k * (n + 1) + j_swap] = aug[max_row * (n + 1) + j_swap]
+                aug[max_row * (n + 1) + j_swap] = temp
+                j_swap = j_swap + 1
+            }
+        }
+        
+        # Eliminate below
+        DECL pivot : float<64> = aug[k * (n + 1) + k]
+        DECL i_elim : int<64> = k + 1
+        WHILE i_elim < n {
+            DECL factor : float<64> = aug[i_elim * (n + 1) + k] / pivot
+            DECL j_elim : int<64> = k
+            WHILE j_elim < n + 1 {
+                aug[i_elim * (n + 1) + j_elim] = aug[i_elim * (n + 1) + j_elim] - factor * aug[k * (n + 1) + j_elim]
+                j_elim = j_elim + 1
+            }
+            i_elim = i_elim + 1
+        }
+        
+        k = k + 1
+    }
+    
+    # Back substitution
+    i = n - 1
+    WHILE i >= 0 {
+        DECL sum : float<64> = aug[i * (n + 1) + n]
+        DECL j : int<64> = i + 1
+        WHILE j < n {
+            sum = sum - aug[i * (n + 1) + j] * x[j]
+            j = j + 1
+        }
+        x[i] = sum / aug[i * (n + 1) + i]
+        i = i - 1
+    }
+    
+    RETURN 1
+}
+
+# Matrix inversion (2x2)
+FUNC matrix_inverse_2x2(a : buf<>, result : buf<>) : int<64> {
+    DECL det : float<64> = matrix_determinant_2x2(a)
+    
+    IF math_abs(det) < 0.0000001 {
+        RETURN 0 # Singular matrix
+    }
+    
+    DECL inv_det : float<64> = 1.0 / det
+    
+    result[0] = a[3] * inv_det
+    result[1] = 0.0 - a[1] * inv_det
+    result[2] = 0.0 - a[2] * inv_det
+    result[3] = a[0] * inv_det
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Special Matrices
+# ============================================================================
+
+# Create upper triangular matrix
+FUNC matrix_upper_triangular(a : buf<>, rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < rows {
+        DECL j : int<64> = 0
+        WHILE j < cols {
+            IF j >= i {
+                result[i * cols + j] = a[i * cols + j]
+            }
+            ELSE {
+                result[i * cols + j] = 0.0
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Create lower triangular matrix
+FUNC matrix_lower_triangular(a : buf<>, rows : int<64>, cols : int<64>, result : buf<>) {
+    IF rows <= 0 || cols <= 0 {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < rows {
+        DECL j : int<64> = 0
+        WHILE j < cols {
+            IF j <= i {
+                result[i * cols + j] = a[i * cols + j]
+            }
+            ELSE {
+                result[i * cols + j] = 0.0
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Symmetric matrix check
+FUNC matrix_is_symmetric(a : buf<>, rows : int<64>, cols : int<64>) : int<64> {
+    IF rows != cols {
+        RETURN 0
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < rows {
+        DECL j : int<64> = i + 1
+        WHILE j < cols {
+            IF matrix_abs(a[i * cols + j] - a[j * cols + i]) > 0.000001 {
+                RETURN 0
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# ============================================================================
+# Vector Operations
+# ============================================================================
+
+# Vector dot product
+FUNC vector_dot(v1 : buf<>, v2 : buf<>, size : int<64>) : float<64> {
+    IF size <= 0 {
+        RETURN 0.0
+    }
+    
+    DECL sum : float<64> = 0.0
+    DECL i : int<64> = 0
+    
+    WHILE i < size {
+        sum = sum + v1[i] * v2[i]
+        i = i + 1
+    }
+    
+    RETURN sum
+}
+
+# Vector cross product (3D)
+FUNC vector_cross_3d(v1 : buf<>, v2 : buf<>, result : buf<>) {
+    # cross = [v1[1]*v2[2] - v1[2]*v2[1], v1[2]*v2[0] - v1[0]*v2[2], v1[0]*v2[1] - v1[1]*v2[0]]
+    result[0] = v1[1] * v2[2] - v1[2] * v2[1]
+    result[1] = v1[2] * v2[0] - v1[0] * v2[2]
+    result[2] = v1[0] * v2[1] - v1[1] * v2[0]
+    
+    RETURN 1
+}
+
+# Vector normalization
+FUNC vector_normalize(v : buf<>, size : int<64>, result : buf<>) {
+    DECL norm : float<64> = matrix_norm(v, size, 1)
+    
+    IF norm < 0.0000001 {
+        RETURN 0 # Zero vector
+    }
+    
+    DECL i : int<64> = 0
+    WHILE i < size {
+        result[i] = v[i] / norm
+        i = i + 1
+    }
+    
+    RETURN 1
+}
+
+# Vector magnitude
+FUNC vector_magnitude(v : buf<>, size : int<64>) : float<64> {
+    RETURN matrix_norm(v, size, 1)
+}

@@ -1,0 +1,24 @@
+[project]
+name = "TECH"
+version = "1.0.0"
+spec = "1.0"
+authors = ["K-S (Kanishk-Soni)"]
+license = "SEE LICENSE"
+
+[build]
+entry = "examples/hello.tech"
+test = "tests/"
+compiler = "bootstrap/stage1/compiler.tech"
+runtime = "bootstrap/stage1/runtime.tech"
+
+[targets]
+linux-x86_64 = { jit = true, opt = "release" }
+linux-aarch64 = { jit = true, opt = "release" }
+linux-riscv64 = { jit = true, opt = "release" }
+macos-aarch64 = { jit = true, opt = "release" }
+windows-x86_64 = { jit = false, opt = "debug" }
+
+[ci]
+providers = ["github", "gitlab", "jenkins"]
+reproducible = true
+bench_threshold_percent = 5

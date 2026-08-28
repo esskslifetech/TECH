@@ -1,0 +1,9 @@
+# tools/fmt.tech — formatter facade.
+FUNC fmt_indent_size() : int<64> { RETURN 2 }
+FUNC fmt_is_idempotent_marker() : int<64> { RETURN 1 }
+FUNC fmt_count_lines(b : buf<>) : int<64> {
+  DECL n : int<64> = 1
+  DECL i : int<64> = 0
+  WHILE i < len(b) { IF b[i] == 10 { n = n + 1 } i = i + 1 }
+  RETURN n
+}

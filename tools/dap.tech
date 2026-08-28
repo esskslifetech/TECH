@@ -1,0 +1,11 @@
+# tools/dap.tech — Debug Adapter Protocol seed.
+FUNC dap_ready() : int<64> { RETURN 1 }
+FUNC dap_event_initialized(out : buf<>) : int<64> {
+  DECL s : buf<> = strbuf("initialized")
+  DECL i : int<64> = 0
+  WHILE i < len(s) {
+    out[i] = s[i]
+    i = i + 1
+  }
+  RETURN len(s)
+}

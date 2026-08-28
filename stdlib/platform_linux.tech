@@ -1,0 +1,2 @@
+# Linux platform shim
+FUNC platform_linux_ready() : int<64> { RETURN 1 }

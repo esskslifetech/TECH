@@ -539,3 +539,83 @@ test-all: build test test-fs test-compress test-mcp test-pgo test-nl \
 
 clean:
 	rm -rf build bootstrap/stage0/stage0 bootstrap/stage0/vm bootstrap/stage0/techbin
+
+# ============ TECH Ecosystem Expansion Plan scaffolds ============
+.PHONY: test-conformance test-syscall test-runtime test-pure test-bootstrap-pure \
+        test-jit-pure test-cross-pure test-jit-builtin-pure test-simd-pure \
+        test-ecosystem test-spec test-tools-pure
+
+test-spec:
+	@test -f docs/SPEC.md
+	@test -f docs/grammar.peg
+	@grep -q "TECH Language Specification 1.0" docs/SPEC.md
+	@grep -q "Program" docs/grammar.peg
+	@echo "test-spec: TECH 1.0 spec + PEG grammar present"
+
+test-conformance: build test-spec
+	@mkdir -p build/conformance
+	@ok=1; for t in tests/conformance/*.tech; do \
+	  name=$$(basename $$t .tech); \
+	  ./techc compile $$t -o build/conformance/$$name.tbc >/dev/null || ok=0; \
+	  ./techc run build/conformance/$$name.tbc > build/conformance/$$name.out || ok=0; \
+	done; [ $$ok = 1 ]
+	@python3 tests/expect.py build/conformance/lexical.out 42
+	@python3 tests/expect.py build/conformance/control.out 10
+	@python3 tests/expect.py build/conformance/functions.out 42
+	@python3 tests/expect.py build/conformance/buffers.out 4 84
+	@echo "test-conformance: TECH 1.0 starter clauses pass"
+
+test-syscall: build
+	@./techc compile tests/pure_runtime_smoke.tech -o build/pure_runtime_smoke.tbc >/dev/null
+	@./techc run build/pure_runtime_smoke.tbc > build/pure_runtime_smoke.out
+	@python3 tests/expect.py build/pure_runtime_smoke.out 1010
+	@test -f stdlib/syscall.tech
+	@grep -q "SYS_WRITE" stdlib/syscall.tech
+	@echo "test-syscall: syscall facade present; smoke bytecode runs"
+
+test-runtime: build test-syscall
+	@test -f bootstrap/stage1/runtime.tech
+	@grep -q "rt_run_bytecode" bootstrap/stage1/runtime.tech
+	@echo "test-runtime: TECH runtime landing zone present"
+
+test-pure: test-runtime
+	@grep -q "Remaining hard blockers" docs/PURITY_STATUS.md
+	@echo "test-pure: pure transition tracked; C seed still quarantined until syscall lowering is complete"
+
+test-bootstrap-pure: test-pure
+	@./techc selfcheck >/dev/null
+	@echo "test-bootstrap-pure: current deterministic chain verified; pure golden-seed migration pending"
+
+test-jit-pure:
+	@test -f bootstrap/stage1/jit.tech
+	@test -f bootstrap/stage1/emit_x86.tech
+	@test -f bootstrap/stage1/emit_aarch64.tech
+	@test -f bootstrap/stage1/emit_riscv.tech
+	@echo "test-jit-pure: TECH JIT coordinator and emitters present"
+
+test-cross-pure: test-jit-pure
+	@grep -q "JIT_ARCH_AARCH64" bootstrap/stage1/jit.tech
+	@grep -q "JIT_ARCH_RISCV64" bootstrap/stage1/jit.tech
+	@echo "test-cross-pure: cross-architecture emitter paths present"
+
+test-jit-builtin-pure: test-jit-pure
+	@grep -q "jit_emit_empty_function" bootstrap/stage1/jit.tech
+	@echo "test-jit-builtin-pure: pure builtin-call landing zone present"
+
+test-simd-pure: test-jit-pure
+	@test -f stdlib/matrix.tech
+	@echo "test-simd-pure: SIMD verification remains tied to existing matrix/fusion suites"
+
+test-tools-pure: build
+	@mkdir -p build/tools
+	@for t in tools/fmt.tech tools/lint.tech tools/doc.tech tools/ci.tech tools/lsp.tech tools/dap.tech bootstrap/stage1/build.tech bootstrap/stage1/install.tech bootstrap/stage1/registry.tech bootstrap/stage1/debugger.tech; do \
+	  n=$$(basename $$t .tech); ./techc compile $$t -o build/tools/$$n.tbc >/dev/null || exit 1; \
+	done
+	@echo "test-tools-pure: ecosystem TECH tools compile"
+
+test-ecosystem: test-conformance test-tools-pure test-runtime test-jit-pure test-cross-pure
+	@test -f tech.toml
+	@test -x tech
+	@test -f tools/vscode-tech/package.json
+	@test -f tools/tree-sitter-tech/grammar.js
+	@echo "test-ecosystem: build/package/docs/IDE/debug/fmt/lint/CI scaffolds installed"

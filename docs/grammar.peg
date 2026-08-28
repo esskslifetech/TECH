@@ -1,0 +1,35 @@
+# TECH 1.0 PEG grammar (machine-readable seed)
+Program     <- Spacing (Directive / Decl / Func / Stmt)* EOF
+Directive   <- 'META' Spacing '@' Ident '(' Args? ')' Spacing
+Decl        <- 'DECL' Spacing Ident Spacing ':' Spacing Type (Spacing '=' Spacing Expr)? Spacing
+Func        <- 'FUNC' Spacing Ident Spacing '(' Params? ')' (Spacing ':' Spacing Type)? Spacing Block
+Params      <- Param (Spacing ',' Spacing Param)*
+Param       <- Ident Spacing ':' Spacing Type
+Type        <- Ident ('<' (!'>' .)* '>')?
+Block       <- '{' Spacing (Decl / Stmt)* '}' Spacing
+Stmt        <- If / While / Flow / Return / Yield / Assign / ExprStmt
+If          <- 'IF' Spacing Expr Spacing Block (Spacing 'ELSE' Spacing Block)?
+While       <- 'WHILE' Spacing Expr Spacing Block
+Flow        <- ('PARALLEL' Spacing)? 'FLOW' Spacing Ident Spacing 'IN' Spacing Expr '..' Expr Spacing Block
+Return      <- 'RETURN' Spacing Expr? Spacing
+Yield       <- 'YIELD' Spacing Expr Spacing
+Assign      <- Ident Spacing ('=' / '+=' / '-=' / '*=' / '/=') Spacing Expr Spacing
+ExprStmt    <- Expr Spacing
+Expr        <- Logic
+Logic       <- Compare (Spacing ('&&' / '||') Spacing Compare)*
+Compare     <- Add (Spacing ('==' / '!=' / '<=' / '>=' / '<' / '>') Spacing Add)*
+Add         <- Mul (Spacing ('+' / '-') Spacing Mul)*
+Mul         <- Unary (Spacing ('*' / '/' / '%' / '<<' / '>>' / '&' / '|') Spacing Unary)*
+Unary       <- ('!' / '-') Spacing Unary / Postfix
+Postfix     <- Primary (Spacing '(' Args? ')' / Spacing '[' Expr ']')*
+Primary     <- Number / String / Ident / '(' Spacing Expr Spacing ')'
+Args        <- Expr (Spacing ',' Spacing Expr)*
+Ident       <- [A-Za-z_] [A-Za-z0-9_]*
+Number      <- [0-9]+ ('.' [0-9]+)?
+String      <- '"' (!'"' .)* '"'
+Spacing     <- ([ 	
+]+ / Comment)*
+Comment     <- '#' (!'
+' .)* '
+'
+EOF         <- !.

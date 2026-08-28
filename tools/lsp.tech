@@ -1,0 +1,7 @@
+# tools/lsp.tech — JSON-RPC/LSP seed in TECH.
+FUNC lsp_is_content_length(line : buf<>) : int<64> {
+  IF len(line) >= 15 && line[0] == 67 && line[8] == 45 { RETURN 1 }
+  RETURN 0
+}
+FUNC lsp_method_hover() : buf<> { RETURN strbuf("textDocument/hover") }
+FUNC lsp_ready() : int<64> { RETURN 1 }

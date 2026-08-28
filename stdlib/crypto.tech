@@ -1,0 +1,9 @@
+# stdlib/crypto.tech — integrity helpers.
+FUNC crypto_fnv1a(b : buf<>) : int<64> { RETURN fnv1a(b) }
+FUNC crypto_hash_eq(a : int<64>, b : int<64>) : int<64> {
+  IF a == b { RETURN 1 }
+  RETURN 0
+}
+FUNC crypto_hmac_demo(key : buf<>, msg : buf<>) : int<64> {
+  RETURN fnv1a(key) ^ fnv1a(msg)
+}

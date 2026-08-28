@@ -1,0 +1,8 @@
+# x86-64 emitter seed.
+FUNC x86_emit_u8(out : buf<>, at : int<64>, v : int<64>) : int<64> {
+  out[at] = v & 255
+  RETURN at + 1
+}
+FUNC x86_emit_ret(out : buf<>, at : int<64>) : int<64> { RETURN x86_emit_u8(out, at, 195) }
+FUNC x86_emit_nop(out : buf<>, at : int<64>) : int<64> { RETURN x86_emit_u8(out, at, 144) }
+FUNC x86_arch_id() : int<64> { RETURN 1 }

@@ -1,0 +1,12 @@
+# stdlib/log.tech — structured logging to OUT for now.
+DECL LOG_DEBUG : int<64> = 10
+DECL LOG_INFO : int<64> = 20
+DECL LOG_WARN : int<64> = 30
+DECL LOG_ERROR : int<64> = 40
+FUNC log_level_enabled(current : int<64>, level : int<64>) : int<64> {
+  IF level >= current { RETURN 1 }
+  RETURN 0
+}
+FUNC log_emit(level : int<64>, msg : str<utf8>) {
+  YIELD msg
+}

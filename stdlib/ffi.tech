@@ -1,0 +1,8 @@
+# stdlib/ffi.tech — ABI bridge facade.
+DECL FFI_C : int<64> = 1
+DECL FFI_PYTHON : int<64> = 2
+DECL FFI_RUST : int<64> = 3
+FUNC ffi_dlopen(path : buf<>) : int<64> { RETURN fnv1a(path) }
+FUNC ffi_dlsym(handle : int<64>, name : buf<>) : int<64> { RETURN handle ^ fnv1a(name) }
+FUNC ffi_call0(fnptr : int<64>) : int<64> { RETURN 0 }
+FUNC ffi_type_i64() : int<64> { RETURN 64 }

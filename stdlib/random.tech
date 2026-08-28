@@ -1,0 +1,7 @@
+# stdlib/random.tech — deterministic wrappers over runtime RNG.
+FUNC random_u31() : int<64> { RETURN sys_rand() }
+FUNC random_range(max : int<64>) : int<64> {
+  IF max <= 0 { RETURN 0 }
+  RETURN sys_rand() % max
+}
+FUNC random_bool() : int<64> { RETURN sys_rand() & 1 }

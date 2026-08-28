@@ -9,6 +9,10 @@
 #   2  convolution     c * OH*OW*K^2      (default coef 2)
 #   3  fft_radix2      c * N*log2(N)      (default coef 5)
 #   4  bfs_traverse    c * (V + E)        (default coef 1)
+#   5  ode_integration c * N*steps        (default coef 3)
+#   6  matrix_solve    c * N^3            (default coef 8)
+#   7  correlation     c * N^2            (default coef 2)
+#   8  physics_step   c * N*dt           (default coef 4)
 #   user-defined kinds start at 1000 (coef = per-element cost)
 #
 # Internals: names/shapes packed into byte bufs with int offset tables.
@@ -142,6 +146,22 @@ FUNC pattern_estimate(opskind : int<64>, coef : int<64>, n : int<64>) : int<64> 
     IF opskind == 4 {
         RETURN coef * n
     }
+    IF opskind == 5 {
+        # ODE integration: c * N * steps (assuming steps ~ 100)
+        RETURN coef * n * 100
+    }
+    IF opskind == 6 {
+        # Matrix solve: c * N^3
+        RETURN coef * n * n * n
+    }
+    IF opskind == 7 {
+        # Correlation: c * N^2
+        RETURN coef * n * n
+    }
+    IF opskind == 8 {
+        # Physics step: c * N * dt (assuming dt ~ 0.01)
+        RETURN coef * n * 100
+    }
     RETURN coef * n * n
 }
 
@@ -204,3 +224,7 @@ pat_bi = pattern_register(strbuf("matmul"), strbuf("dense_3d_mac"), 1, 5)
 pat_bi = pattern_register(strbuf("convolution"), strbuf("stencil_mac"), 2, 2)
 pat_bi = pattern_register(strbuf("spectral_fft"), strbuf("fft_radix2"), 3, 5)
 pat_bi = pattern_register(strbuf("graph_bfs"), strbuf("adjacency_traverse"), 4, 1)
+pat_bi = pattern_register(strbuf("ode_integration"), strbuf("differential_step"), 5, 3)
+pat_bi = pattern_register(strbuf("matrix_solve"), strbuf("linear_system"), 6, 8)
+pat_bi = pattern_register(strbuf("correlation"), strbuf("statistical_correlation"), 7, 2)
+pat_bi = pattern_register(strbuf("physics_step"), strbuf("multiphysics_update"), 8, 4)

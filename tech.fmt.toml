@@ -1,0 +1,5 @@
+indent = 2
+max_line_length = 100
+brace_style = "same_line"
+sort_imports = true
+align_declarations = true

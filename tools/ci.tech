@@ -1,0 +1,6 @@
+# tools/ci.tech — CI config generator seed.
+FUNC ci_matrix_count() : int<64> { RETURN 5 }
+FUNC ci_regression_ok(old : int<64>, new : int<64>, threshold : int<64>) : int<64> {
+  IF new <= old + threshold { RETURN 1 }
+  RETURN 0
+}

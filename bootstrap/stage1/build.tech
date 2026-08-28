@@ -1,0 +1,15 @@
+# bootstrap/stage1/build.tech — TECH build-system core.
+FUNC build_hash_source(src : buf<>) : int<64> { RETURN fnv1a(src) }
+FUNC build_needs_recompile(src_hash : int<64>, cached_hash : int<64>) : int<64> {
+  IF src_hash != cached_hash { RETURN 1 }
+  RETURN 0
+}
+FUNC build_profile_release(p : buf<>) : int<64> {
+  IF len(p) == 7 && p[0] == 114 && p[1] == 101 { RETURN 1 }
+  RETURN 0
+}
+FUNC build_manifest_present(path : buf<>) : int<64> {
+  DECL b : buf<> = load(path)
+  IF len(b) > 0 { RETURN 1 }
+  RETURN 0
+}

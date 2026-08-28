@@ -1,0 +1,18 @@
+# stdlib/regex.tech — regex-lite primitives.
+FUNC regex_match_literal(text : buf<>, pat : buf<>) : int<64> {
+  IF len(text) != len(pat) { RETURN 0 }
+  DECL i : int<64> = 0
+  WHILE i < len(text) {
+    IF text[i] != pat[i] { RETURN 0 }
+    i = i + 1
+  }
+  RETURN 1
+}
+FUNC regex_contains_byte(text : buf<>, c : int<64>) : int<64> {
+  DECL i : int<64> = 0
+  WHILE i < len(text) {
+    IF text[i] == c { RETURN 1 }
+    i = i + 1
+  }
+  RETURN 0
+}

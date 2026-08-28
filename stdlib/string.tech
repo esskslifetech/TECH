@@ -1,0 +1,27 @@
+# stdlib/string.tech — byte-string helpers.
+FUNC str_is_space(c : int<64>) : int<64> {
+  IF c == 32 || c == 9 || c == 10 || c == 13 { RETURN 1 }
+  RETURN 0
+}
+FUNC str_trim_left_at(b : buf<>) : int<64> {
+  DECL i : int<64> = 0
+  WHILE i < len(b) && str_is_space(b[i]) == 1 { i = i + 1 }
+  RETURN i
+}
+FUNC str_eq(a : buf<>, b : buf<>) : int<64> {
+  IF len(a) != len(b) { RETURN 0 }
+  DECL i : int<64> = 0
+  WHILE i < len(a) {
+    IF a[i] != b[i] { RETURN 0 }
+    i = i + 1
+  }
+  RETURN 1
+}
+FUNC str_find_byte(a : buf<>, c : int<64>) : int<64> {
+  DECL i : int<64> = 0
+  WHILE i < len(a) {
+    IF a[i] == c { RETURN i }
+    i = i + 1
+  }
+  RETURN 0 - 1
+}

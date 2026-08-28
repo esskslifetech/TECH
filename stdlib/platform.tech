@@ -1,0 +1,14 @@
+# stdlib/platform.tech — compile-time platform abstraction.
+
+DECL PLATFORM_LINUX : int<64> = 1
+DECL PLATFORM_MACOS : int<64> = 2
+DECL PLATFORM_WINDOWS : int<64> = 3
+DECL ARCH_X86_64 : int<64> = 1
+DECL ARCH_AARCH64 : int<64> = 2
+DECL ARCH_RISCV64 : int<64> = 3
+
+FUNC platform_current() : int<64> { RETURN PLATFORM_LINUX }
+FUNC platform_arch() : int<64> { RETURN ARCH_X86_64 }
+FUNC platform_path_sep() : int<64> { RETURN 47 }
+FUNC platform_is_unix() : int<64> { RETURN 1 }
+FUNC platform_needs_exe_suffix() : int<64> { RETURN 0 }

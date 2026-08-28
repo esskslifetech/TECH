@@ -4,214 +4,227 @@
 **Company:** ESS-KS Life Tech  
 **Repository:** https://github.com/esskslifetech/TECH
 
-> **TECH** is a language that doesn't rely on any other language. It has its
-> own syntax, its own bytecode ISA, its own VM, and its own binary format.
-> Its core idea: *every line is a compressed declaration of intent* — the
-> compiler expands intent into vast computation, recognizes the patterns in
-> it, eliminates what is dead, and collapses what remains into a minimal
-> binary.
+> **TECH** is a language built around compressed intent: a small source program
+> expands into computation, the compiler recognizes patterns, eliminates dead
+> work, and collapses the result into deterministic bytecode or native output.
 
-This repository is the **complete TECH toolchain — written in TECH itself.**
+This repository contains the TECH language, bytecode format, self-hosting
+compiler, VM, JIT experiments, standard library, kernel experiments, UNVM
+research modules, and the new ecosystem tooling scaffold.
 
-```
+## Current status
+
+TECH is self-hosting above a small stage0 layer:
+
+```text
 TECH source
-  -> compiler.tech      (the compiler, written in TECH)
-  -> .tbc               (TECH bytecode)
-  -> vm.tech            (the VM, written in TECH)
-  -> output             (interpreted by the C machine)
+  -> bootstrap/stage1/compiler.tech      # compiler written in TECH
+  -> .tbc                                # TECH bytecode
+  -> bootstrap/stage1/vm.tech            # VM written in TECH
+  -> output                              # executed by the stage0 machine today
 ```
 
-The only component that is not `.tech` is `bootstrap/stage0/vm.c` — a small
-C program that interprets `.tbc`. It plays the role of the CPU: just as C
-programs run on machine code, TECH programs run on this machine. The
-compiler, the VM, the standard library, and every program are `.tech`.
+The current cold-start layer remains in `bootstrap/stage0/`:
 
-## The toolchain
+| component | current role | transition path |
+|---|---|---|
+| `compiler.c` | C seed compiler used to create the first `s1.tbc` | replaced by the golden `.tbc` fixed-point chain |
+| `vm.c` | current host machine that executes `.tbc` and provides host services | replaced by `bootstrap/stage1/runtime.tech` plus `stdlib/syscall.tech` |
+| `jit.c` | current native backend for x86-64, AArch64, and RISC-V 64 | replaced by `bootstrap/stage1/jit.tech` and `emit_*.tech` |
 
-| component | what | language |
-|-----------|------|----------|
-| `bootstrap/stage0/compiler.c` | the seed: compiles the .tech compiler | C |
-| `bootstrap/stage0/vm.c` | the machine: interprets `.tbc` (with TECHPKG self-extracting packages) | C |
-| `bootstrap/stage0/jit.c` | 3-architecture native backend (x86-64 / AArch64 / RISC-V 64) | C |
-| `bootstrap/stage1/compiler.tech` | the compiler | TECH |
-| `bootstrap/stage1/vm.tech` | the VM | TECH |
-| `bootstrap/s1/*.tech` | bootstrap test programs | TECH |
-| `stdlib/*.tech` | standard library (see below) | TECH |
-| `mcp/*.tech` | Super MCP compiler passes: pattern annotator, optimizer, PGO advisor, static linker | TECH |
-| `nlp/*.tech` | natural-language frontend (TECH-Speak → .tech) + comment-to-code | TECH |
-| `kernel/*.tech` | modular TECH OS kernel (12 modules) | TECH |
-| `examples/*.tech` | programs | TECH |
-| `tests/*.tech`, `tests/*.py` | verification fixtures and oracles | TECH/Python |
+The pure TECH replacement structure now exists, but full deletion of the C layer
+is intentionally gated on syscall lowering and fixed-point verification. See
+`docs/PURITY_STATUS.md`.
+
+## Repository map
+
+| path | purpose |
+|---|---|
+| `bootstrap/stage1/compiler.tech` | self-hosted compiler |
+| `bootstrap/stage1/vm.tech` | TECH VM/interpreter written in TECH |
+| `bootstrap/stage1/runtime.tech` | pure runtime landing zone for replacing `vm.c` |
+| `bootstrap/stage1/jit.tech` | pure JIT coordinator landing zone |
+| `bootstrap/stage1/emit_x86.tech` | x86-64 machine-code emitter seed |
+| `bootstrap/stage1/emit_aarch64.tech` | AArch64 emitter seed |
+| `bootstrap/stage1/emit_riscv.tech` | RISC-V 64 emitter seed |
+| `bootstrap/stage1/build.tech` | `tech build` implementation core |
+| `bootstrap/stage1/install.tech` | package-manager implementation core |
+| `bootstrap/stage1/registry.tech` | package-registry server core |
+| `bootstrap/stage1/debugger.tech` | instrumented debugger/runtime core |
+| `stdlib/` | deterministic TECH standard library modules |
+| `mcp/` | compiler passes: linker, pattern annotator, optimizer, PGO, regalloc |
+| `nlp/` | TECH-Speak natural-language frontend and comment expansion |
+| `kernel/` | modular TECH OS-kernel experiment |
+| `unvm/` | universal VM/research engines and verification modules |
+| `tools/` | formatter, linter, docs, CI, LSP, DAP, editor integrations |
+| `docs/` | language spec, bytecode format, architecture, bootstrap, tutorials |
+| `tests/` | verification, conformance, benchmark, and ecosystem smoke suites |
 
 ## Quickstart
 
 ```bash
-make build      # build the C seed + machine
-make demo       # compile + run examples/hello.tech through the .tech toolchain
-make test       # bootstrap verification (self-compilation determinism)
-make test-all   # the full evolution battery: every suite below
-make native     # compile bench_int.tech to native x86-64 and run it
-make kernel-test# boot the modular TECH OS kernel on the machine model
+make build          # build stage0 seed/machine/JIT
+make demo           # compile + run examples/hello.tech
+make test           # deterministic bootstrap selfcheck
+make test-all       # original full evolution battery
+make native         # compile bench_int.tech to native x86-64 and run it
+make kernel-test    # boot the modular TECH OS kernel on the model
 ```
 
-or by hand:
+The new `tech` convenience command mirrors the planned ecosystem CLI:
+
+```bash
+./tech build
+./tech run examples/hello.tech
+./tech test
+./tech fmt
+./tech lint
+./tech doc
+./tech ci
+./tech install
+```
+
+Direct low-level driver usage remains available:
 
 ```bash
 ./techc compile examples/hello.tech -o build/hello.tbc
 ./techc run build/hello.tbc
-./techc native examples/bench_int.tech -o build/bench_int.techbin   # native x86-64
-./techc runbin build/bench_int.techbin                              # run native
-./techc cross examples/bench_int.tech --arch 2 -o b.techbin         # AArch64 / RISC-V
-./techc package examples/hello.tech -o build/hello.bin              # standalone native binary
-./techc nl tests/nl_program.txt --run                               # TECH-Speak → compile → run
-./techc link tests/link_demo/main.tech build/linked.tech            # multi-level static link
+./techc native examples/bench_int.tech -o build/bench_int.techbin
+./techc runbin build/bench_int.techbin
+./techc cross examples/bench_int.tech --arch 2 -o build/aarch64.techbin
+./techc package examples/hello.tech -o build/hello.bin
+./techc nl tests/nl_program.txt --run
+./techc link tests/link_demo/main.tech build/linked.tech
 ./techc selfcheck
 ```
 
-`techc` is a thin shell wrapper: `compile` runs the .tech compiler
-(`compiler.tech`) on the machine; `run` runs the .tech VM (`vm.tech`) on
-the machine; `native`/`cross` JIT-compile to native code; `nl` runs the
-natural-language frontend; `link` resolves nested IMPORTs; `package`
-appends a `.tbc` to the C machine as a self-extracting TECHPKG binary;
-`selfcheck` verifies the self-hosting chain.
+## Validation targets
 
-## Self-hosting — deterministic and verified
+Original verification remains:
 
-The compiler compiles itself, and the result is a fixed point:
-
-```
-stage0 (C seed) -> s1 -> s2 -> s3       sha256(s1) == sha256(s2) == sha256(s3)
-```
-
-`./techc selfcheck` (or `python3 bootstrap/verify_bootstrap.py`) walks the
-whole chain and checks:
-1. `s1 == s2 == s3` byte-identical (deterministic self-compilation);
-2. the .tech compiler reproduces the C seed's output for every S1 test;
-3. the .tech VM runs every .tech-compiled test with correct output.
-
-The C seed is only needed to bootstrap a fresh copy; thereafter TECH builds
-itself.
-
-## The language
-
-The implemented core is the **S1 subset**: DECL, assignment (incl.
-compound), FLOW with constant bounds, WHILE, IF/ELSE (incl. else-if),
-FUNC/RETURN, YIELD, META, calls, indexing into `buf`/`set`, strings, and
-integer/float literals — everything a compiler needs to write itself.
-
-See `docs/LANGUAGE.md` for the language specification and `docs/FORMATS.md`
-for the bytecode format.
-
-## Core features
-
-### Types
-- Integers: `int<8|16|32|64|128|256>`
-- Floats: `float<32|64|128>`
-- Buffers: `buf<bytes>`, `buf<bytes, elem-type>`
-- Structured data: `data<name:type, ...>`
-- Units: `unit<M, L, T>` (compile-time dimensional analysis)
-
-### Statements
-- `DECL` — variable declaration
-- `FLOW` — iteration with range expansion
-- `MATCH` — pattern matching
-- `PARALLEL FLOW` — parallel semantics
-- `ASYNC` / `AWAIT` — coroutines
-- `YIELD` — output values
-- `META` — compiler directives
-
-### Core Operations
-- Dead-code elimination (`@elim`)
-- Pattern recognition (matmul, convolution)
-- Threading and atomics (S1)
-- File system operations (S4)
-- Raw I/O and interrupts (S2)
-- Bare-metal port operations (S5)
-
-### Standard Library
-- `stdlib/mylib.tech` — core utility functions
-- `stdlib/fs.tech` — WAL journaling filesystem (commit/rollback/redo)
-- `stdlib/compress.tech` — LZSS metadata compression (bit-exact round-trip)
-- `stdlib/patterns.tech` — pattern registry (matmul / convolution / FFT / BFS)
-- `stdlib/pgo.tech` — profile-guided optimization: profiles → hot/warm/cold
-- `stdlib/scheduler.tech` — deterministic static work partitioning
-- `stdlib/mempool.tech` — memory pools, REGIONs, 64-byte alignment
-- `stdlib/gpu.tech` — device-model GPU (alloc/copy/launch/free)
-- `stdlib/numa.tech` — NUMA node-tagged addressing
-- `stdlib/distributed.tech` — distributed coordination over `net_*` sockets
-- `stdlib/nl_dict.tech` — TECH-Speak lexicon for the NL frontend
-- Memory-mapped files, DMA, raw I/O — machine builtins (see LANGUAGE.md)
-
-## Verification
-
-Every claim in this repository is checked by a deterministic target:
-
-| target | what it proves |
-|--------|----------------|
-| `make test` | self-hosting determinism: `s1 == s2 == s3`, .tech compiler ≡ C seed |
-| `make test-bootstrap` | C machine and .tech VM emit byte-identical output; golden seed sha256 |
-| `make test-cross` | identical `OUT` streams for the x86-64 / AArch64 / RISC-V JITs |
-| `make test-fs` | journaling FS: uncommitted txn rolls back, committed redoes (26 checks) |
-| `make test-compress` | LZSS round-trip byte-identical, embedded offsets correct |
-| `make test-mcp` | Pass 2 pattern annotation + Pass 3 constant folding (byte-identical) |
-| `make test-pgo` | PGO hot/warm/cold classification exact |
-| `make test-nl` | TECH-Speak → .tech: 11 expected outputs exact |
-| `make test-parallel` | THREAD-4 matmul ≡ sequential ≡ CALL_PATTERN (0 mismatches) |
-| `make test-mempool` / `make test-gpu` | pools/alignment; device-model GPU kernel map |
-| `make test-dist` | 2 real TCP nodes, merged result == closed form |
-| `make test-link` | multi-level static linking: dedupe + cycle-free merge |
-| `make kernel-test` | kernel boots → `KERNEL BOOT: OK`; module tamper detected + audited |
-| `make test-all` | all of the above |
-
-## Documentation
-
-- [LANGUAGE.md](docs/LANGUAGE.md) — Language specification
-- [FORMATS.md](docs/FORMATS.md) — Bytecode and binary formats
-- [PIPELINE.md](docs/PIPELINE.md) — Compiler pipeline details
-- [EVOLUTION.md](docs/EVOLUTION.md) — Evolution plan: module map, status matrix, machine contracts
-- [BOOTSTRAP_EVOLUTION.md](docs/BOOTSTRAP_EVOLUTION.md) — C-elimination path and golden-seed chain
-
-## The UNVM Platform (executed 2026-08)
-
-On top of the evolution plane sits **UNVM** — the "new communication
-paradigm" plan: domain intent → Intent Engine → Universal Computation
-Graph (UCG) → domain engines → multi-substrate execution, with
-sha256-certified results. See **docs/UNVM.md** for the full status matrix.
-
-```
-make test-unvm      # 25 suites: UCG core + lowering, UCG optimizer,
-                    # certificates + interval verification, scientific/
-                    # math/signal/AI/chemical/physics/bio/mech/robotics
-                    # engines, quantum statevector + QAOA/VQE/BV/ring-QAOA,
-                    # neuromorphic, substrate selection, edge C codegen,
-                    # cross-domain + Level-3 fusion, loop-invariant hoist,
-                    # intent, frontier, N-node distributed
+```bash
+make test
+make test-all
+make test-cross
+make test-jit-builtin
+make test-regalloc
+make test-tier
+make test-unvm
 ```
 
-| Layer | Entry points |
-|-------|--------------|
-| UCG (IR) | `unvm/ucg/core.tech`, `unvm/ucg/lower.tech` (UCG→TECH→CPU, bit-exact), `unvm/ucg/optimize.tech` + `unvm/ucg/fuse.tech` (Level-1/2/3 passes) |
-| Trust | `unvm/verification/certificates.tech` (hash-chained certs, tamper-proof), `unvm/verification/interval.tech` (V0.2) |
-| Domain engines | `unvm/engines/{scientific,math,signal,ai,chemical,physics,bio,mechanical,robotics,frontier}` |
-| Quantum algorithms | `unvm/engines/quantum/{qaoa,qaoa_ring,vqe,bv}.tech` on the statevector substrate |
-| Substrates | CPU/JIT (pre-existing), quantum statevector `unvm/substrates/quantum.tech`, GPU model, distributed, `select.tech` placement |
-| Intent layer | `unvm/intent/math_parse.tech` (LaTeX subset), `intent/thought_patterns.tech` |
+The ecosystem expansion added these targets:
 
-## The Evolution Platform (executed 2026-08)
-
-The full Evolution Plan is implemented in pure `.tech` on top of this
-toolchain. See **docs/EVOLUTION.md** for the phase-by-phase matrix and
-**docs/BOOTSTRAP_EVOLUTION.md** for the Phase C bootstrap record.
-
-```
-make test-all        # every suite: MCP, NL, parallel, mempool, GPU,
-                     # distributed, linker, FS, kernel, bootstrap
+```bash
+make test-spec                 # SPEC.md and PEG grammar are present
+make test-conformance          # TECH 1.0 starter conformance suite
+make test-syscall              # syscall facade + runtime smoke
+make test-runtime              # pure runtime landing zone
+make test-pure                 # tracks C-elimination blockers
+make test-bootstrap-pure       # current fixed point plus pure migration gate
+make test-jit-pure             # pure JIT coordinator + emitters
+make test-cross-pure           # architecture emitter paths
+make test-jit-builtin-pure     # pure builtin-call landing zone
+make test-simd-pure            # SIMD path tracked against existing suites
+make test-tools-pure           # ecosystem TECH tools compile
+make test-ecosystem            # combined expansion smoke test
 ```
 
-| Plane | Entry points |
-|-------|--------------|
-| Super MCP (passes, patterns, PGO, LZSS) | `mcp/`, `stdlib/patterns.tech`, `stdlib/pgo.tech`, `stdlib/compress.tech` |
-| Natural language | `./techc nl program.txt --run` |
-| Eliminating C | `./techc package src.tech -o app` (self-contained binary), `./techc link` |
-| Super computation | `stdlib/scheduler.tech`, `mempool`, `gpu`, `numa`, `distributed` |
-| Kernel | `make kernel-test` boots the modular TECH OS kernel |
+## Language and specification
+
+The normative language specification is now `docs/SPEC.md` with a PEG grammar in
+`docs/grammar.peg`.
+
+TECH 1.0 covers the implemented S1 core plus the D2/S1-S5 and UNVM extensions
+that the repository already exercises: declarations, typed buffers, functions,
+`FLOW`, `WHILE`, `IF/ELSE`, `MATCH`, `PARALLEL FLOW`, `ASYNC`/`AWAIT`, `YIELD`,
+`META`, units, filesystem/network/runtime builtins, and bytecode metadata.
+
+Legacy details and verified implementation notes remain in `docs/LANGUAGE.md`.
+Bytecode format details remain in `docs/FORMATS.md`.
+
+## Standard library
+
+The standard library is pure `.tech` source. Existing modules include math,
+signal processing, matrices, compression, filesystem, patterns, PGO, scheduler,
+mempool, GPU, NUMA, distributed coordination, and NL dictionaries.
+
+The expansion added these module landing zones:
+
+- `stdlib/syscall.tech` — raw syscall facade and constants
+- `stdlib/platform*.tech` — Linux/macOS/Windows abstraction shims
+- `stdlib/string.tech` — string and byte-buffer helpers
+- `stdlib/json.tech` — JSON-lite parser/serializer primitives
+- `stdlib/http.tech` — HTTP request/response helpers
+- `stdlib/crypto.tech` — integrity and crypto facade seeds
+- `stdlib/time.tech` — time facade
+- `stdlib/collections.tech` — stack/queue/map helper seeds
+- `stdlib/random.tech` — deterministic RNG helpers
+- `stdlib/log.tech` — structured logging facade
+- `stdlib/test.tech` — small assertion/test framework
+- `stdlib/regex.tech` — regex-lite matching helpers
+- `stdlib/encoding.tech` — hex/URL/base encoding seeds
+- `stdlib/archive.tech` — TECHPKG/archive helper seeds
+- `stdlib/ffi.tech` — C/Python/Rust ABI bridge facade
+
+See `docs/STDLIB.md` for the detailed reference.
+
+## Ecosystem roadmap now represented in-tree
+
+| phase | in-tree artifacts |
+|---|---|
+| E1 stable spec | `docs/SPEC.md`, `docs/grammar.peg`, `tests/conformance/` |
+| E2 build system | `tech.toml`, `bootstrap/stage1/build.tech`, `./tech build` |
+| E3 package manager | `bootstrap/stage1/install.tech`, `./tech install` |
+| E4 registry | `bootstrap/stage1/registry.tech` |
+| E5 stdlib expansion | new `stdlib/*.tech` modules listed above |
+| E6 documentation | `tools/doc.tech`, tutorials, cookbook, migration guide |
+| E7 IDE/editor support | `tools/lsp.tech`, VS Code, Vim, Emacs, Tree-sitter skeletons |
+| E8 debugger | `bootstrap/stage1/debugger.tech`, `tools/dap.tech` |
+| E9 formatter/linter | `tools/fmt.tech`, `tools/lint.tech`, `tech.fmt.toml` |
+| E10 FFI | `stdlib/ffi.tech`, spec syntax placeholder |
+| E11 CI/CD | `tools/ci.tech`, `tech.toml [ci]` |
+| E12 cross-platform | `stdlib/platform*.tech`, target entries in `tech.toml` |
+
+## Self-hosting invariant
+
+The compiler compiles itself to a fixed point:
+
+```text
+stage0 C seed -> s1 -> s2 -> s3
+sha256(s1) == sha256(s2) == sha256(s3)
+```
+
+`./techc selfcheck` verifies:
+
+1. `s1 == s2 == s3` byte-identical deterministic self-compilation;
+2. the TECH compiler reproduces the C seed output for the bootstrap tests;
+3. the TECH VM runs compiled test programs with expected output.
+
+The pure-runtime goal is to move the cold-start boundary from C binaries to a
+verified `.tbc`/TECHPKG golden seed. That work is tracked in
+`docs/PURITY_STATUS.md` and `docs/BOOTSTRAP_EVOLUTION.md`.
+
+## Documentation index
+
+- `docs/SPEC.md` — TECH 1.0 normative specification
+- `docs/grammar.peg` — grammar seed for formatter, linter, LSP, Tree-sitter
+- `docs/LANGUAGE.md` — implementation semantics and legacy language notes
+- `docs/FORMATS.md` — `.tbc`, `.techbin`, and metadata formats
+- `docs/STDLIB.md` — standard library reference
+- `docs/PIPELINE.md` — compiler/evolution pipeline
+- `docs/BOOTSTRAP_EVOLUTION.md` — bootstrap status and C-elimination analysis
+- `docs/PURITY_STATUS.md` — current blockers to removing stage0 C
+- `docs/architecture.md` — high-level architecture guide
+- `docs/tutorials/` — tutorial starts
+- `docs/cookbook/` — common recipes
+- `docs/MIGRATION.md` — release migration notes
+
+## Notes for contributors
+
+- Keep new runtime/tooling code in `.tech` unless it is explicitly stage0
+  quarantine code.
+- Add or update conformance tests whenever syntax or semantics change.
+- Keep `docs/SPEC.md`, `docs/grammar.peg`, formatter/linter/LSP behavior, and
+  compiler behavior aligned.
+- Never claim the stage0 C layer has been deleted until `test-bootstrap-pure`
+  proves the pure golden-seed chain without C execution.

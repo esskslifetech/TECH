@@ -71,3 +71,21 @@ DONE at two levels:
   (`./techc link`; tests: `make test-link`).
 - The TECHPKG trailer above resolves the *binary* level: the packaged
   executable has no runtime dependencies beyond libc/host syscalls.
+
+
+## 2026 Pure TECH expansion update
+
+The ecosystem expansion added concrete pure-replacement landing zones without
+misrepresenting the current bootstrap state:
+
+| replacement target | new TECH artifact | current verification |
+|---|---|---|
+| `vm.c` | `bootstrap/stage1/runtime.tech` + `stdlib/syscall.tech` | `make test-runtime`, `make test-pure` |
+| `jit.c` | `bootstrap/stage1/jit.tech`, `emit_x86.tech`, `emit_aarch64.tech`, `emit_riscv.tech` | `make test-jit-pure`, `make test-cross-pure` |
+| `compiler.c` | golden `.tbc` fixed-point path | `./techc selfcheck`, `make test-bootstrap-pure` |
+
+The C files remain present because this workspace still requires the stage0
+machine to execute the compiler. Deletion is blocked until the compiler can
+lower the `SYSCALL` primitive to native instructions and the runtime fixed point
+`rt1 == rt2 == rt3` is proven without C execution. The status is summarized in
+`docs/PURITY_STATUS.md`.

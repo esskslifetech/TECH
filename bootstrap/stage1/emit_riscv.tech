@@ -1,0 +1,10 @@
+# RISC-V 64 emitter seed.
+FUNC rv_emit_u32(out : buf<>, at : int<64>, v : int<64>) : int<64> {
+  out[at] = v & 255
+  out[at + 1] = (v >> 8) & 255
+  out[at + 2] = (v >> 16) & 255
+  out[at + 3] = (v >> 24) & 255
+  RETURN at + 4
+}
+FUNC rv_emit_ret(out : buf<>, at : int<64>) : int<64> { RETURN rv_emit_u32(out, at, 2148067) }
+FUNC rv_arch_id() : int<64> { RETURN 3 }

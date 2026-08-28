@@ -1,0 +1,6 @@
+# stdlib/archive.tech — package archive manifest helpers.
+FUNC archive_magic_ok(b : buf<>) : int<64> {
+  IF len(b) >= 7 && b[0] == 84 && b[1] == 69 && b[2] == 67 && b[3] == 72 && b[4] == 80 && b[5] == 75 && b[6] == 71 { RETURN 1 }
+  RETURN 0
+}
+FUNC archive_header_len() : int<64> { RETURN 7 }

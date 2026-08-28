@@ -1,0 +1,4 @@
+# tools/lint.tech — static analysis facade.
+FUNC lint_warn_unused_enabled() : int<64> { RETURN 1 }
+FUNC lint_buffer_bounds_enabled() : int<64> { RETURN 1 }
+FUNC lint_score(ok : int<64>, warnings : int<64>) : int<64> { RETURN ok * 1000 - warnings }

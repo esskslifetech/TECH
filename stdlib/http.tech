@@ -1,0 +1,25 @@
+# stdlib/http.tech — HTTP parsing/building core.
+FUNC http_is_get(req : buf<>) : int<64> {
+  IF len(req) >= 4 && req[0] == 71 && req[1] == 69 && req[2] == 84 && req[3] == 32 {
+    RETURN 1
+  }
+  RETURN 0
+}
+FUNC http_status_ok(out : buf<>) : int<64> {
+  DECL s : buf<> = strbuf("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+  DECL i : int<64> = 0
+  WHILE i < len(s) {
+    out[i] = s[i]
+    i = i + 1
+  }
+  RETURN len(s)
+}
+FUNC http_status_not_found(out : buf<>) : int<64> {
+  DECL s : buf<> = strbuf("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found")
+  DECL i : int<64> = 0
+  WHILE i < len(s) {
+    out[i] = s[i]
+    i = i + 1
+  }
+  RETURN len(s)
+}

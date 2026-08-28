@@ -1,0 +1,2 @@
+DECL ok : int<64> = 1
+YIELD ok

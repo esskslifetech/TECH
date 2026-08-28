@@ -1,0 +1,3 @@
+DECL b : buf<> = strbuf("TECH")
+YIELD len(b)
+YIELD b[0]
